@@ -1,0 +1,70 @@
+# DS4Health
+
+DS4Health is a PlayStation 4 homebrew app for testing DualShock 4 controllers. Check stick drift, verify buttons and triggers, and test the touchpad, motion sensors, lightbar, and rumble from a single 1080p dashboard.
+
+[Build for PS4](#build-for-ps4) · [Controller tests](#controller-tests) · [Desktop preview](#desktop-preview) · [Architecture](ARCHITECTURE.md)
+
+## Screenshots
+
+<!--
+Save your screenshots under docs/screenshots/ and uncomment one line for each file you add.
+
+![DS4Health dashboard with a connected controller](docs/screenshots/dashboard.png)
+![Completed stick sweeps and live touchpad readings](docs/screenshots/sticks-and-touch.png)
+-->
+
+## Controller tests
+
+| Input | Action |
+| --- | --- |
+| **Options + Triangle** | Capture the resting stick positions over 600 ms. Leave both sticks untouched. |
+| **Options + Square** | Clear the stick sweep history. |
+| **L1 + R1** | Cycle red, green, blue, and white and pulse both rumble motors for about 230 ms. |
+| **Options + R1** | Select the next connected signed-in user slot. |
+
+After capturing the resting center, rotate each stick slowly along its outer rim. The plots show the raw axis range and how closely each sweep follows a circle. To check touch and motion, place up to two fingers on the touchpad and tilt the controller. When an output command is accepted, check the lightbar and motors on the controller itself.
+
+The **Authenticity clues** panel explains each badge. **Likely Original** requires a known Sony DS4 VID/PID and observed touch and motion. **Suspect / Third-Party** flags unexpected IDs, a nonstandard pad class, or repeated malformed touch data. **Limited Telemetry** covers sessions with insufficient evidence, including a standard PS4 controller whose IDs are unavailable. These are heuristics, and reported IDs can be copied.
+
+On the stock PS4 backend, battery level, charging state, USB versus Bluetooth, VID/PID, and the Share and PS buttons display as `N/A (OS Restricted)` when a controller is connected. The desktop preview shows the values SDL exposes, including battery bars where supported. [OpenOrbis pad types](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/blob/master/include/orbis/_types/pad.h) · [OpenOrbis SDL controller driver](https://github.com/OpenOrbis/SDL-PS4/blob/master/src/joystick/ps4/SDL_sysjoystick.c)
+
+## Build for PS4
+
+Install the OpenOrbis PS4 Toolchain, Clang and LLD, and the PS4 port of SDL2_ttf with its FreeType dependencies. OpenOrbis supplies SDL2 and the standard packaging tools. On Apple Silicon, use publishing tools and a runtime compatible with their architecture. [OpenOrbis releases](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases) · [PacBrew PS4 portlibs](https://github.com/PacBrew/ps4-openorbis-portlibs)
+
+Run from the project root:
+
+```sh
+export OO_PS4_TOOLCHAIN=/absolute/path/to/OpenOrbis/PS4Toolchain
+# Uncomment if the PS4 portlibs are installed separately.
+# export PS4_PORTLIBS=/absolute/path/to/ps4-portlibs
+make -j4
+```
+
+The build writes `eboot.bin` and `IV0000-BREW00437_00-DS4HEALTH0000000.pkg` to the project root. Install the package through the Package Installer on a PS4 already configured to run homebrew packages.
+
+| Command | Output |
+| --- | --- |
+| `make` | PS4 executable and installable package |
+| `make eboot.bin` | PS4 executable |
+| `make pkg` | Installable package |
+| `make clean` | Removes generated build outputs |
+
+The portlibs prefix should contain `include/SDL2/SDL_ttf.h` or `include/SDL_ttf.h` and its PS4 libraries under `lib/`. If the port needs different static link flags, override `PS4_TTF_LIBS`. See the [build architecture](ARCHITECTURE.md#build-and-package-flow) for the available tool and module overrides.
+
+Lato is bundled as `assets/font.ttf`. To change the typeface, replace that file with your `.ttf` and update the accompanying license notice before running `make pkg`.
+
+## Desktop preview
+
+Install desktop SDL2 2.0.18 or newer, SDL2_ttf, and pkg-config. Run from the project root so the app can find the bundled font:
+
+```sh
+make desktop
+./build/ds4health
+```
+
+Use **Space** for the lightbar and rumble test, **C** to capture the stick centers, **R** to clear the sweep, **Tab** to switch controllers, and **Esc** to quit.
+
+## License
+
+DS4Health is released under the [MIT License](LICENSE). The bundled Lato font is distributed under the [SIL Open Font License 1.1](assets/OFL.txt).
