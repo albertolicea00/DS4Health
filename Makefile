@@ -25,13 +25,15 @@ endif
 CREATE_FSELF ?= $(shell if test -x "$(PS4_BIN)/create-fself"; then printf '%s' "$(PS4_BIN)/create-fself"; else printf '%s' "$(PS4_BIN)/create-fself-macos"; fi)
 CREATE_GP4 ?= $(PS4_BIN)/create-gp4
 PKG_TOOL ?= $(PS4_BIN)/PkgTool.Core
+# PkgTool.Core aborts on hosts whose ICU version its .NET runtime does not recognize.
+export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT ?= 1
 PS4_PORTLIBS ?= $(TOOLCHAIN)
 PS4_TTF_LIBS ?= -lSDL2_ttf -lfreetype -lpng -lbz2 -lz
 SAMPLE := $(TOOLCHAIN)/samples/SDL2
 RIGHT_SPRX ?= $(SAMPLE)/sce_sys/about/right.sprx
 MODULE_DIR ?= $(SAMPLE)/sce_module
 COMMON_CXXFLAGS := -std=c++17 -O2 -Wall -Wextra
-PS4_CXXFLAGS := $(COMMON_CXXFLAGS) --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -DDS4_PS4 \
+PS4_CXXFLAGS := $(COMMON_CXXFLAGS) --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -DDS4_PS4 -D_GNU_SOURCE \
 	-isysroot "$(TOOLCHAIN)" -isystem "$(TOOLCHAIN)/include/c++/v1" \
 	-isystem "$(PS4_PORTLIBS)/include" -isystem "$(PS4_PORTLIBS)/include/SDL2" \
 	-isystem "$(TOOLCHAIN)/include" -isystem "$(TOOLCHAIN)/include/SDL2"

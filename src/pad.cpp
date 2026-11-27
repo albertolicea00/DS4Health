@@ -12,6 +12,13 @@
 extern "C" int enablePadMotion(int handle, bool state) __asm__("scePadSetMotionSensorState");
 
 namespace {
+// The v0.5.4 release header names the motion fields vel and acell; master names them
+// acceleration and angularVelocity. Same layout: vel holds acceleration, acell angular velocity.
+template <class T> auto padAccel(const T& d, int) -> decltype((d.acceleration)) { return d.acceleration; }
+template <class T> auto padAccel(const T& d, long) -> decltype((d.vel)) { return d.vel; }
+template <class T> auto padGyro(const T& d, int) -> decltype((d.angularVelocity)) { return d.angularVelocity; }
+template <class T> auto padGyro(const T& d, long) -> decltype((d.acell)) { return d.acell; }
+
 constexpr std::array<std::uint32_t, ButtonCount> padButtons{
     ORBIS_PAD_BUTTON_CROSS, ORBIS_PAD_BUTTON_CIRCLE, ORBIS_PAD_BUTTON_SQUARE,
     ORBIS_PAD_BUTTON_TRIANGLE, ORBIS_PAD_BUTTON_UP, ORBIS_PAD_BUTTON_DOWN,
@@ -158,8 +165,8 @@ PadState Pad::read(Uint32 now) {
         if (s.touchWidth > 0 && s.touchHeight > 0)
             s.touchInvalid |= sample.x >= s.touchWidth || sample.y >= s.touchHeight;
     }
-    const auto& g = data.angularVelocity;
-    const auto& a = data.acceleration;
+    const auto& g = padGyro(data, 0);
+    const auto& a = padAccel(data, 0);
     s.angular = {{g.x, g.y, g.z}};
     s.acceleration = {{a.x, a.y, a.z}};
     s.gyro = motion && finite(s.angular);
