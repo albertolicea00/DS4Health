@@ -1,0 +1,24 @@
+# Build and packaging outputs
+/build/
+/eboot.bin
+/*.pkg
+*.o
+*.d
+*.elf
+*.oelf
+*.dSYM/
+
+# Operating system files
+.DS_Store
+.AppleDouble
+._*
+Thumbs.db
+Desktop.ini
+
+# Local workspace and editor files
+/.workspace/
+/.idea/
+/.vscode/
+*.swp
+*.swo
+*~
