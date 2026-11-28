@@ -83,6 +83,52 @@ make desktop
 
 Desktop controls are **Space** for lightbar and rumble, **Tab** to switch controllers, and **Esc** to quit.
 
+### Use a USB controller from Windows in WSL 2
+
+Windows detecting a controller does not automatically make it available to the Linux desktop build in WSL. Pass the USB device through with [usbipd-win](https://learn.microsoft.com/windows/wsl/connect-usb). While the controller is attached to WSL, Windows cannot use it.
+
+Install usbipd-win from an elevated PowerShell:
+
+```powershell
+winget install --exact --id dorssel.usbipd-win
+```
+
+Keep the Ubuntu WSL distribution running, then list USB devices in PowerShell:
+
+```powershell
+usbipd list
+```
+
+Find the controller's `BUSID` (a DualShock 4 commonly identifies as Sony VID `054c`, PID `09cc`). Share it once from **Administrator PowerShell**, replacing `<BUSID>` with the value from the list:
+
+```powershell
+usbipd bind --busid <BUSID>
+```
+
+Attach it to WSL from regular PowerShell:
+
+```powershell
+usbipd attach --wsl --busid <BUSID>
+```
+
+Verify that WSL can see the device, then launch the desktop app from the project directory:
+
+```sh
+sudo apt install usbutils
+lsusb
+make desktop
+ls /dev/input/js*
+SDL_JOYSTICK_DEVICE=/dev/input/js0 SDL_JOYSTICK_HIDAPI=0 SDL_JOYSTICK_HIDAPI_PS4=0 ./build/ds4health
+```
+
+Use the joystick path shown by `ls /dev/input/js*` if it is not `js0`. In WSL, SDL may need this explicit Linux joystick device path even when the kernel has created `/dev/input/js0`. The HIDAPI variables make SDL use the Linux joystick device path for this setup. For multiple controllers, SDL accepts a comma-separated list such as `SDL_JOYSTICK_DEVICE=/dev/input/js0,/dev/input/js1`. If the device node is missing, check `usbipd list` for the `Attached` state and reconnect the USB cable. To return the controller to Windows, detach it from PowerShell:
+
+```powershell
+usbipd detach --busid <BUSID>
+```
+
+Repeat `usbipd attach` after reconnecting the controller or restarting WSL. Bluetooth pairing with Windows alone does not forward the controller into WSL; this procedure is for a USB connection.
+
 ## Runtime logs and FTP
 
 The PS4 build appends log entries to `/data/DS4Health.log`. It records startup and shutdown, SDL errors, controller connection and slot changes, and output test results. Each entry is flushed immediately, which helps preserve the latest events after an unexpected exit. Desktop builds write `ds4health.log` beside the executable.
