@@ -13,8 +13,8 @@
 #include <vector>
 
 namespace {
-constexpr int ImageWidth = 640;
-constexpr int ImageHeight = 400;
+constexpr int ImageWidth = 800;
+constexpr int ImageHeight = 500;
 constexpr float Pi = 3.14159265358979323846f;
 
 struct Vec3 {
@@ -47,8 +47,8 @@ struct ScreenPoint {
     float x = 0, y = 0, depth = 0;
 };
 
-Uint32 pack(SDL_PixelFormat* format, Uint8 r, Uint8 g, Uint8 b) {
-    return SDL_MapRGBA(format, r, g, b, 255);
+Uint32 pack(SDL_PixelFormat* format, Uint8 r, Uint8 g, Uint8 b, Uint8 alpha = 255) {
+    return SDL_MapRGBA(format, r, g, b, alpha);
 }
 
 bool loadObj(const std::string& path, Mesh& mesh) {
@@ -217,14 +217,14 @@ struct Controller3D::Impl {
         if (!changed) return true;
         lastInput = pad;
         hasLastInput = true;
-        const Uint32 background = pack(format, 17, 27, 40);
-        std::fill(pixels.begin(), pixels.end(), background);
+        const Uint32 transparent = pack(format, 0, 0, 0, 0);
+        std::fill(pixels.begin(), pixels.end(), transparent);
         std::fill(depth.begin(), depth.end(), -1.0e9f);
 
         const Vec3 cameraDirection = normalized({0.0f, 0.94f, 0.34f});
         const Vec3 screenUp = normalized({0.0f, 0.34f, -0.94f});
         constexpr float cameraDistance = 2.5f;
-        constexpr float focal = 740.0f;
+        constexpr float focal = 925.0f;
         const Vec3 light = normalized({-0.3f, 0.9f, 0.9f});
 
         for (const auto& mesh : meshes) {
@@ -271,6 +271,7 @@ bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory) {
         ds4Log("3D controller texture setup failed: %s", SDL_GetError());
         return false;
     }
+    SDL_SetTextureBlendMode(impl->texture, SDL_BLENDMODE_BLEND);
     constexpr const char* files[] = {
         "top_shell.obj", "bottom_shell.obj", "extra.obj", "left_trigger.obj", "right_trigger.obj",
         "left_stick.obj", "right_stick.obj", "left_ring.obj", "right_ring.obj", "a_button.obj",

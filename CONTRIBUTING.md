@@ -81,7 +81,7 @@ make desktop
 ./build/ds4health
 ```
 
-Desktop controls are **Space** for lightbar and rumble, **C** to capture stick centers, **R** to clear the sweep, **Tab** to switch controllers, and **Esc** to quit.
+Desktop controls are **Space** for lightbar and rumble, **Tab** to switch controllers, and **Esc** to quit.
 
 ## Runtime logs and FTP
 

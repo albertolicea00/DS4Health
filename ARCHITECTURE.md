@@ -22,30 +22,26 @@ flowchart LR
     PS4["PS4: libScePad and UserService"] --> Pad["Pad::read"]
     Desktop["Desktop: SDL_GameController"] --> Pad
     Pad --> State["PadState snapshot"]
-    State --> Exam["Exam: sweep, drift, and diagnostics"]
     State --> UI["Screen: SDL2 and SDL2_ttf"]
     State --> Model["Controller3D: OBJ software rasterizer"]
-    Exam --> UI
     Model --> UI
     State --> Actions["Controller combos"]
     Keys["Desktop shortcuts"] --> Actions
-    Actions --> Exam
     Actions --> Outputs["Pad: slot selection, LED, and rumble"]
 ```
 
-Each frame polls SDL events, reads one controller snapshot, handles newly pressed combos, updates the current exam, and renders the 1920 × 1080 logical canvas. The controller preview transforms the separated button, stick, trigger, and touchpad meshes from that snapshot, rasterizes them into a 640 × 400 SDL texture, and displays the texture in the dashboard. PS4 draws to the SDL window surface and presents it through the OpenOrbis video driver. Desktop uses a vsynced renderer when available and falls back to software rendering. The renderer keeps the most recent text texture for each field in a bounded cache.
+Each frame polls SDL events, reads one controller snapshot, handles newly pressed combos, updates the current exam, and renders the 1920 × 1080 logical canvas. The left panel lists active inputs; the floating controller preview fills the remaining dashboard space without a background card. It transforms separated button, stick, trigger, and touchpad meshes from the current snapshot, rasterizes them into a transparent 800 × 500 SDL texture, and composites that texture over the dashboard background. PS4 draws to the SDL window surface and presents it through the OpenOrbis video driver. Desktop uses a vsynced renderer when available and falls back to software rendering. The renderer keeps the most recent text texture for each field in a bounded cache.
 
 ### Controller backends
 
 - **PS4.** `Pad` selects a signed-in user's standard pad handle and reads raw 8-bit sticks and triggers, button flags, touch coordinates, motion, timestamps, and available controller information. It distinguishes handles opened by DS4Health from borrowed handles. The backend sends lightbar and vibration commands through `libScePad`, stops the vibration pulse after about 230 ms, and attempts output cleanup when leaving the controller.
 - **Desktop.** `Pad` opens an SDL-mapped game controller, scales sticks and triggers to 0–255, and reads battery, VID/PID, touch, and motion where SDL exposes them. SDL handles vibration duration. Both backends populate `PadState` with availability flags or unknown values for fields they cannot read.
 
-### Measurements and diagnostics
+### Live inputs and outputs
 
-- **Resting drift.** `Exam` averages each axis during a 600 ms capture. The capture requires at least 10 samples and rejects motion exceeding six raw counts on any axis relative to the first sample. The dashboard displays the averaged offset from center 128.
-- **Circularity.** Each `StickRange` tracks per-axis extrema and the farthest normalized radius in each of 36 angular sectors. Once every sector is covered, the dashboard shows the mean absolute radial deviation from the unit circle as a percentage.
-- **Authenticity.** The badge combines known DS4 IDs, observed touch and motion, controller class, and malformed touch samples. Output command results and the app-sampled rate of fresh pad timestamps appear as diagnostic context. Physical output responses are checked by the user.
-- **Session state.** The active slot's measurements and diagnostic history live in memory. They reset when the active slot changes or disconnects.
+- **Input list.** The dashboard lists buttons being held, trigger pressure, stick deflection, and active touch contacts. Entries appear and disappear with controller input.
+- **3D preview.** The model follows face and D-pad buttons, L1/R1, L2/R2, stick movement and clicks, and touch contacts. Its background is transparent so it sits directly on the dashboard.
+- **Output test.** L1 + R1 cycles the lightbar and starts a short rumble pulse. The physical result is checked on the controller.
 
 ## Build and package flow
 

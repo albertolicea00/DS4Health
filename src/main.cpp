@@ -10,8 +10,8 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
-#include <cstring>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -19,7 +19,6 @@ constexpr int Width = 1920;
 constexpr int Height = 1080;
 constexpr SDL_Color Background{10, 17, 26, 255};
 constexpr SDL_Color Card{17, 27, 40, 255};
-constexpr SDL_Color Tile{24, 38, 54, 255};
 constexpr SDL_Color Line{43, 62, 80, 255};
 constexpr SDL_Color White{235, 245, 251, 255};
 constexpr SDL_Color Muted{162, 184, 202, 255};
@@ -29,7 +28,6 @@ constexpr SDL_Color Amber{255, 203, 122, 255};
 constexpr SDL_Color Pink{255, 129, 155, 255};
 constexpr std::array<SDL_Color, 4> LightColors{{{255, 0, 0, 255}, {0, 255, 0, 255},
                                                 {0, 0, 255, 255}, {255, 255, 255, 255}}};
-constexpr const char* LightNames[] = {"Red", "Green", "Blue", "White"};
 constexpr float Pi = 3.14159265358979323846f;
 
 enum Type { Small, Body, Value, Heading, Title, TypeCount };
@@ -80,17 +78,6 @@ public:
     void line(int x1, int y1, int x2, int y2, SDL_Color c) {
         color(c);
         SDL_RenderDrawLine(renderer, x1, y1, x2, y2);
-    }
-
-    void ring(int x, int y, int radius, SDL_Color c) {
-        std::array<SDL_Point, 65> points{};
-        for (std::size_t i = 0; i < points.size(); ++i) {
-            const float a = static_cast<float>(i) * (2 * Pi / (points.size() - 1));
-            points[i] = {x + static_cast<int>(std::round(std::cos(a) * radius)),
-                         y + static_cast<int>(std::round(std::sin(a) * radius))};
-        }
-        color(c);
-        SDL_RenderDrawLines(renderer, points.data(), static_cast<int>(points.size()));
     }
 
     void dot(int x, int y, int radius, SDL_Color c) {
@@ -155,307 +142,88 @@ private:
     std::array<Label, 160> labels{};
 };
 
-float axis(int value) {
-    return (value - 128) / (value >= 128 ? 127.0f : 128.0f);
-}
-
-struct StickRange {
-    static constexpr int Sectors = 36;
-    std::array<float, Sectors> peak{};
-    Point low{255, 255};
-    Point high{0, 0};
-
-    void add(Point point) {
-        low.x = std::min(low.x, point.x);
-        low.y = std::min(low.y, point.y);
-        high.x = std::max(high.x, point.x);
-        high.y = std::max(high.y, point.y);
-        const float x = axis(point.x);
-        const float y = axis(point.y);
-        const float radius = std::sqrt(x * x + y * y);
-        if (radius < 0.25f) return;
-        const float turn = std::atan2(y, x) / (2 * Pi);
-        const int index = (static_cast<int>(std::round(turn * Sectors)) + Sectors) % Sectors;
-        peak[index] = std::max(peak[index], radius);
-    }
-};
-
-struct Exam {
-    std::array<StickRange, 2> range{};
-    std::array<Point, 2> rest{};
-    std::array<Point, 2> first{};
-    std::array<Point, 2> sum{{{0, 0}, {0, 0}}};
-    Uint32 captureAt = 0;
-    int samples = 0;
-    bool capturing = false;
-    bool steady = true;
-    const char* restStatus = "Release both sticks, then capture center";
-    bool restValid = false;
-    bool touchSeen = false;
-    bool gyroMoved = false;
-    bool accelSeen = false;
-    int invalidTouches = 0;
-    std::uint64_t lastStamp = 0;
-    Uint32 cadenceStart = 0;
-    int fresh = 0;
-    float hz = -1;
+struct OutputTest {
     int lightIndex = -1;
     Output led = Output::Untested;
     Output rumble = Output::Untested;
-
-    void capture(Uint32 now, const PadState& s) {
-        captureAt = now;
-        capturing = true;
-        steady = true;
-        samples = 0;
-        sum = {{{0, 0}, {0, 0}}};
-        first = s.sticks;
-        restValid = false;
-        restStatus = "Capturing center - release both sticks";
-    }
-
-    void sample(Uint32 now, const PadState& s) {
-        for (std::size_t i = 0; i < range.size(); ++i) {
-            const auto p = s.sticks[i];
-            range[i].add(p);
-            if (capturing) {
-                steady &= std::abs(p.x - first[i].x) <= 6 && std::abs(p.y - first[i].y) <= 6;
-                sum[i].x += p.x;
-                sum[i].y += p.y;
-            }
-        }
-        if (capturing) {
-            ++samples;
-            if (now - captureAt >= 600) {
-                capturing = false;
-                restValid = steady && samples >= 10;
-                restStatus = restValid ? "Center captured" : "Center unstable - release both sticks and retry";
-                if (restValid) {
-                    for (std::size_t i = 0; i < rest.size(); ++i) {
-                        rest[i] = {(sum[i].x + samples / 2) / samples, (sum[i].y + samples / 2) / samples};
-                    }
-                }
-            }
-        }
-        if (s.touchInvalid && (s.stamp == 0 || s.stamp != lastStamp))
-            invalidTouches = std::min(invalidTouches + 1, 3);
-        if (!s.touchInvalid) touchSeen |= s.fingers[0].active || s.fingers[1].active;
-        if (s.gyro) {
-            gyroMoved |= std::any_of(s.angular.begin(), s.angular.end(), [](float x) { return std::abs(x) > 0.03f; });
-        }
-        if (s.accel) accelSeen = true;
-        if (s.stamp != 0) {
-            if (cadenceStart == 0) cadenceStart = now;
-            if (s.stamp != lastStamp) ++fresh;
-            lastStamp = s.stamp;
-            const Uint32 span = now - cadenceStart;
-            if (span >= 1000) {
-                hz = 1000.0f * fresh / span;
-                fresh = 0;
-                cadenceStart = now;
-            }
-        } else {
-            cadenceStart = 0;
-            fresh = 0;
-            hz = -1;
-            lastStamp = 0;
-        }
-    }
 };
-
-const char* outputText(Output result) {
-    switch (result) {
-        case Output::Accepted: return "Command accepted";
-        case Output::Failed: return "Command rejected";
-        case Output::Unavailable: return Restricted;
-        default: return "Ready";
-    }
-}
 
 void overview(Screen& ui, const PadState& s) {
     ui.text(64, 40, "DS4Health", Title);
-    ui.text(66, 113, "DualShock 4  /  Controller diagnostics", Body, Muted);
-    ui.dot(1593, 82, 6, s.connected ? Mint : Amber);
-    ui.text(1611, 65, s.connected ? "Controller connected" : "Waiting for controller", Body, s.connected ? Mint : Amber);
-
-    ui.panel(64, 167, 1792, 109);
-    for (int x : {386, 747, 1117, 1515}) ui.line(x, 184, x, 257, Line);
-    ui.text(87, 180, "ACTIVE SLOT", Small, Muted);
-    ui.text(87, 215, s.connected ? format("Slot %d", s.slot) : "Disconnected", Value);
-    ui.text(409, 180, "CONNECTION", Small, Muted);
-    ui.text(409, 215, s.connected ? s.transport : "--", Body);
-    ui.text(771, 180, "BATTERY", Small, Muted);
-    const char* battery = Restricted;
-    int bars = 0;
-    switch (s.battery) {
-        case SDL_JOYSTICK_POWER_EMPTY: battery = "Empty"; break;
-        case SDL_JOYSTICK_POWER_LOW: battery = "Low"; bars = 1; break;
-        case SDL_JOYSTICK_POWER_MEDIUM: battery = "Medium"; bars = 2; break;
-        case SDL_JOYSTICK_POWER_FULL: battery = "Full"; bars = 3; break;
-        default: break;
-    }
-    ui.text(771, 215, s.connected ? battery : "--", Body);
-    if (s.connected && s.battery >= SDL_JOYSTICK_POWER_EMPTY && s.battery <= SDL_JOYSTICK_POWER_FULL) {
-        for (int i = 0; i < 3; ++i) ui.fill(920 + 47 * i, 222, 37, 17, i < bars ? Mint : Line);
-    }
-    ui.text(1141, 180, "DEVICE", Small, Muted);
-    const auto device = s.deviceClass >= 0 ? format("Pad class %d", s.deviceClass) : std::string(s.name);
-    ui.text(1141, 215, s.connected ? device : "--", Body, White, 347);
-    ui.text(1539, 180, "CHARGING", Small, Muted);
-    ui.text(1539, 215, s.connected ? s.charging : "--", Body);
+    ui.text(66, 113, "DualShock 4  /  Live input monitor", Body, Muted);
+    ui.dot(72, 155, 4, s.connected ? Mint : Amber);
+    ui.text(88, 142, s.connected ? "Controller connected" : "Waiting for controller", Small,
+            s.connected ? Mint : Amber);
 }
 
-void buttons(Screen& ui, const PadState& s, const Exam& exam) {
-    constexpr const char* names[] = {
+struct ActiveInput {
+    std::string name;
+    std::string value;
+    SDL_Color accent;
+};
+
+void inputs(Screen& ui, const PadState& s) {
+    constexpr const char* buttonNames[] = {
         "Cross", "Circle", "Square", "Triangle", "Up", "Down", "Left", "Right",
         "L1", "R1", "L3", "R3", "Share", "Options", "PS", "Touch click"
     };
     constexpr SDL_Color faceColors[] = {Blue, Pink, {217, 169, 250, 255}, Mint};
-    ui.panel(64, 300, 530, 686);
-    ui.text(88, 319, "Buttons", Heading);
-    ui.text(88, 365, "Unavailable buttons   N/A (OS Restricted)", Small, Muted);
-    for (int i = 0; i < ButtonCount; ++i) {
-        const int x = 88 + (i % 4) * 121;
-        const int y = 406 + (i / 4) * 54;
-        const bool available = s.connected && (s.available & (1u << i));
-        const bool unavailable = s.connected && !available;
-        const bool pressed = available && held(s, static_cast<Button>(i));
-        const SDL_Color accent = i < 4 ? faceColors[i] : Mint;
-        ui.fill(x, y, 116, 47, pressed ? accent : Tile);
-        if (available) ui.outline(x, y, 116, 47, pressed ? accent : Line);
-        ui.text(x + 58, y + (unavailable ? 3 : 8), names[i], Small,
-                pressed ? Background : (available ? White : Muted), 110, true);
-        if (unavailable) ui.text(x + 58, y + 21, "N/A", Small, Amber, 0, true);
-    }
-
-    ui.text(88, 636, "Triggers", Heading);
-    for (int i = 0; i < 2; ++i) {
-        const int y = 691 + i * 52;
-        ui.text(88, y - 6, i == 0 ? "L2" : "R2");
-        ui.fill(137, y, 343, 21, Tile);
-        if (s.connected) ui.fill(137, y, 343 * s.triggers[i] / 255, 21, i == 0 ? Mint : Blue);
-        ui.text(527, y - 9, s.connected ? format("%03d", s.triggers[i]) : "--", Value, White, 0, true);
-    }
-
-    ui.line(88, 784, 570, 784, Line);
-    ui.text(88, 801, "Lightbar & rumble", Heading);
-    ui.text(88, 849, "L1 + R1", Body, Mint);
-    ui.text(206, 849, "Cycle color and pulse motors", Body, Muted);
-    const auto light = exam.lightIndex >= 0 ? format("%s  /  %s", LightNames[exam.lightIndex], outputText(exam.led))
-                                           : std::string(outputText(exam.led));
-    ui.text(88, 890, "LED", Small, Muted);
-    ui.text(173, 887, s.connected ? light : "--", Body, exam.led == Output::Failed ? Amber : White);
-    if (exam.led == Output::Accepted) ui.fill(543, 896, 17, 17, LightColors[exam.lightIndex]);
-    ui.text(88, 928, "Rumble", Small, Muted);
-    ui.text(173, 925, s.connected ? outputText(exam.rumble) : "--", Body, exam.rumble == Output::Failed ? Amber : White);
-}
-
-void controllerView(Screen& ui, const PadState& s, const Exam& exam, Controller3D& model) {
-    ui.panel(618, 300, 692, 686);
-    ui.text(642, 319, "Live DualShock 4", Heading);
-    ui.text(1040, 327, s.connected ? "INPUT ACTIVE" : "WAITING FOR CONTROLLER", Small,
-            s.connected ? Mint : Amber);
-    model.draw(ui.getRenderer(), s, 642, 362, 644, 402);
-    ui.line(642, 773, 1286, 773, Line);
-    const auto left = s.connected ? format("L  X %03d  Y %03d", s.sticks[0].x, s.sticks[0].y) : "L  ---";
-    const auto right = s.connected ? format("R  X %03d  Y %03d", s.sticks[1].x, s.sticks[1].y) : "R  ---";
-    ui.text(642, 791, left, Body, Mint);
-    ui.text(962, 791, right, Body, Blue);
-    std::array<int, 2> coverage{};
-    std::array<float, 2> circularity{};
-    for (int i = 0; i < 2; ++i) {
-        for (const float radius : exam.range[i].peak) {
-            if (radius <= 0) continue;
-            ++coverage[i];
-            circularity[i] += std::abs(radius - 1.0f);
+    std::vector<ActiveInput> active;
+    if (s.connected) {
+        for (int i = 0; i < ButtonCount; ++i) {
+            if (!((s.available & (1u << i)) && held(s, static_cast<Button>(i)))) continue;
+            active.push_back({buttonNames[i], "Pressed", i < 4 ? faceColors[i] : Mint});
         }
-        if (coverage[i] == StickRange::Sectors) circularity[i] *= 100.0f / coverage[i];
-    }
-    ui.text(642, 832, s.connected ? format("L2 %03d", s.triggers[0]) : "L2 ---", Small, Muted);
-    ui.fill(733, 838, 190, 13, Tile);
-    if (s.connected) ui.fill(733, 838, 190 * s.triggers[0] / 255, 13, Mint);
-    ui.text(962, 832, s.connected ? format("R2 %03d", s.triggers[1]) : "R2 ---", Small, Muted);
-    ui.fill(1053, 838, 190, 13, Tile);
-    if (s.connected) ui.fill(1053, 838, 190 * s.triggers[1] / 255, 13, Blue);
-    const int fingers = static_cast<int>(s.fingers[0].active) + static_cast<int>(s.fingers[1].active);
-    ui.text(642, 875, format("Touchpad  %s%s", s.connected ? (s.touch ? "available" : Restricted) : "--",
-                              fingers ? format("  /  %d finger%s", fingers, fingers == 1 ? "" : "s").c_str() : ""),
-            Small, fingers ? Mint : Muted, 644);
-    const auto drift = exam.restValid
-        ? format("Rest offset  L X %+d Y %+d    R X %+d Y %+d", exam.rest[0].x - 128, exam.rest[0].y - 128,
-                 exam.rest[1].x - 128, exam.rest[1].y - 128)
-        : std::string("Rest offset  --");
-    const auto leftCircle = coverage[0] == StickRange::Sectors ? format("%.1f%%", circularity[0]) : "--";
-    const auto rightCircle = coverage[1] == StickRange::Sectors ? format("%.1f%%", circularity[1]) : "--";
-    ui.text(642, 911, drift, Small, Muted);
-    ui.text(642, 933, format("Sweep L %02d/%02d  %s    R %02d/%02d  %s",
-                             coverage[0], StickRange::Sectors, leftCircle.c_str(),
-                             coverage[1], StickRange::Sectors, rightCircle.c_str()), Small, White);
-    ui.text(642, 958, "3D model: larf  |  CC BY 4.0", Small, Muted);
-}
-
-void diagnostics(Screen& ui, const PadState& s, const Exam& exam) {
-    ui.panel(1334, 300, 522, 686);
-    ui.text(1358, 319, "Authenticity clues", Heading);
-    const bool ids = s.vendor != 0 && s.product != 0;
-    const bool sony = ids && s.vendor == 0x054c && (s.product == 0x05c4 || s.product == 0x09cc);
-    const bool remote = std::strcmp(s.transport, "Remote Play") == 0;
-    const bool suspect = !remote && s.connected &&
-                         ((ids && !sony) || s.deviceClass > 0 || exam.invalidTouches >= 3);
-    const bool likely = !remote && s.connected && sony && exam.touchSeen && exam.gyroMoved && exam.accelSeen;
-    ui.fill(1358, 373, 474, 50, Tile);
-    ui.text(1375, 380, suspect ? "Suspect / Third-Party" : likely ? "Likely Original" : "Limited Telemetry",
-            Value, suspect ? Pink : likely ? Mint : Amber);
-    ui.text(1358, 432, "Heuristic assessment", Small, Muted);
-
-    int y = 474;
-    auto bullet = [&](const std::string& text, SDL_Color color = Mint) {
-        ui.dot(1364, y + 14, 3, color);
-        ui.text(1378, y, text, Small, White, 454);
-        y += 32;
-    };
-
-    if (!s.connected) {
-        bullet("Connect a controller to begin", Amber);
-    } else {
-        if (ids) bullet(format("VID/PID %04X:%04X (%s)", s.vendor, s.product, sony ? "known DS4 IDs" : "other IDs"),
-                        sony ? Mint : Pink);
-        else bullet(std::string("VID/PID  ") + Restricted, Amber);
-        if (remote) bullet("Remote Play stream", Amber);
-        else if (s.deviceClass > 0) bullet(format("Non-standard pad class (%d)", s.deviceClass), Pink);
-        if (exam.invalidTouches >= 3) bullet("Repeated invalid touch coordinates or count", Pink);
-        else if (exam.touchSeen) bullet("Touch samples observed");
-        else bullet(s.touch ? "Touch the pad to verify input" : "Touch telemetry unavailable", Amber);
-        if (exam.gyroMoved && exam.accelSeen) bullet("Gyro movement and acceleration observed");
-        else bullet(s.gyro || s.accel ? "Tilt the controller to verify motion" : "Motion telemetry unavailable", Amber);
-        if (exam.led == Output::Failed || exam.rumble == Output::Failed) bullet("An output command was rejected", Pink);
-        else if (exam.led == Output::Accepted || exam.rumble == Output::Accepted) bullet("Confirm the light and motors physically");
-        if (exam.hz >= 0) bullet(format("Fresh Pad states  %.0f/s  (app sampled)", exam.hz), Muted);
+        for (int i = 0; i < 2; ++i) {
+            if (s.triggers[i] >= 8)
+                active.push_back({i == 0 ? "L2" : "R2", format("%d%%", (s.triggers[i] * 100 + 127) / 255),
+                                  i == 0 ? Mint : Blue});
+        }
+        for (int i = 0; i < 2; ++i) {
+            const float x = (s.sticks[i].x - 128) / 127.0f;
+            const float y = (s.sticks[i].y - 128) / 127.0f;
+            if (std::sqrt(x * x + y * y) >= 0.12f)
+                active.push_back({i == 0 ? "Left stick" : "Right stick",
+                                  format("X %+.2f   Y %+.2f", x, y), i == 0 ? Mint : Blue});
+        }
+        const int fingers = static_cast<int>(s.fingers[0].active) + static_cast<int>(s.fingers[1].active);
+        if (fingers) active.push_back({"Touchpad", format("%d finger%s", fingers, fingers == 1 ? "" : "s"), Blue});
     }
 
-    ui.line(1358, 713, 1832, 713, Line);
-    ui.text(1358, 733, "Motion", Heading);
-    const auto sensor = [&](int y, const char* label, bool valid, const std::array<float, 3>& data, const char* unit) {
-        ui.text(1358, y, label, Body, Muted);
-        const auto value = valid ? format("X %+.3f    Y %+.3f    Z %+.3f  %s", data[0], data[1], data[2], unit)
-                                 : std::string(s.connected ? Restricted : "--");
-        ui.text(1358, y + 32, value, Body, White, 474);
-    };
-    sensor(788, "Gyroscope", s.gyro, s.angular, s.gyroUnit);
-    sensor(871, "Accelerometer", s.accel, s.acceleration, s.accelUnit);
-    if (s.connected && s.portType >= 0) ui.text(1358, 951, format("Pad connection class  %d", s.portType), Small, Muted);
+    ui.panel(64, 190, 530, 796);
+    ui.text(88, 209, "Live inputs", Heading);
+    ui.text(88, 255, s.connected ? "Controls currently active" : "Connect a controller to begin", Small, Muted);
+    if (active.empty()) {
+        ui.dot(96, 316, 4, s.connected ? Line : Amber);
+        ui.text(115, 302, s.connected ? "Nothing pressed" : "Waiting for input", Body, Muted);
+        return;
+    }
+    constexpr int firstY = 298;
+    constexpr int rowHeight = 42;
+    constexpr int maxRows = 15;
+    const int shown = std::min(static_cast<int>(active.size()), maxRows);
+    for (int i = 0; i < shown; ++i) {
+        const int y = firstY + i * rowHeight;
+        ui.dot(96, y + 13, 4, active[i].accent);
+        ui.text(115, y, active[i].name, Body, White, 224);
+        ui.text(365, y + 2, active[i].value, Small, active[i].accent, 200);
+    }
+    if (static_cast<int>(active.size()) > shown)
+        ui.text(115, firstY + shown * rowHeight, format("+ %d more active inputs", static_cast<int>(active.size()) - shown),
+                Small, Muted);
 }
 
-void draw(Screen& ui, const PadState& pad, const Exam& exam, Controller3D& model) {
+void controllerView(Screen& ui, const PadState& s, Controller3D& model) {
+    model.draw(ui.getRenderer(), s, 618, 190, 1238, 774);
+}
+
+void draw(Screen& ui, const PadState& pad, Controller3D& model) {
     ui.fill(0, 0, Width, Height, Background);
     overview(ui, pad);
-    buttons(ui, pad, exam);
-    controllerView(ui, pad, exam, model);
-    diagnostics(ui, pad, exam);
-    ui.text(64, 1011, "Options + Triangle  Capture center    /    Options + Square  Clear sweep    /    Options + R1  Next slot",
+    inputs(ui, pad);
+    controllerView(ui, pad, model);
+    ui.text(64, 1011, "L1 + R1  Test lightbar and rumble    /    Options + R1  Next slot",
             Small, Muted, 1196);
-    ui.text(1334, 1011, pad.connected ? exam.restStatus : "Connect a controller to start testing",
-            Small, exam.restValid ? Mint : Muted, 522);
 }
 
 int run() {
@@ -496,7 +264,7 @@ int run() {
             Controller3D model;
             if (!model.load(renderer, modelPath)) ds4Log("3D controller view unavailable; check packaged model files");
             Pad pad;
-            Exam exam;
+            OutputTest output;
             int previousSlot = 0;
             unsigned previousActions = 0;
             bool running = true;
@@ -508,7 +276,7 @@ int run() {
             auto deadline = SDL_GetPerformanceCounter();
 #endif
             while (running) {
-                constexpr unsigned Capture = 1, Clear = 2, Next = 4, Test = 8;
+                constexpr unsigned Next = 1, Test = 2;
                 unsigned keyboard = 0;
                 SDL_Event event;
                 while (SDL_PollEvent(&event)) {
@@ -519,8 +287,6 @@ int run() {
                     if (event.type == SDL_KEYDOWN && !event.key.repeat) {
                         switch (event.key.keysym.sym) {
                             case SDLK_ESCAPE: running = false; break;
-                            case SDLK_c: keyboard |= Capture; break;
-                            case SDLK_r: keyboard |= Clear; break;
                             case SDLK_TAB: keyboard |= Next; break;
                             case SDLK_SPACE: keyboard |= Test; break;
                         }
@@ -537,12 +303,10 @@ int run() {
                     loggedConnected = s.connected;
                     loggedSlot = s.slot;
                 }
-                if (previousSlot != s.slot) exam = {};
+                if (previousSlot != s.slot) output = {};
                 unsigned combos = 0;
                 if (s.connected) {
                     if (held(s, Options)) {
-                        if (held(s, Triangle)) combos |= Capture;
-                        if (held(s, Square)) combos |= Clear;
                         if (held(s, R1)) combos |= Next;
                     } else if (held(s, L1) && held(s, R1)) {
                         combos |= Test;
@@ -557,18 +321,15 @@ int run() {
                     pad.next();
                 }
                 if (s.connected) {
-                    if (actions & Capture) exam.capture(now, s);
-                    if (actions & Clear) exam.range = {};
                     if (actions & Test) {
-                        exam.lightIndex = (exam.lightIndex + 1) % static_cast<int>(LightColors.size());
-                        exam.led = pad.light(LightColors[exam.lightIndex]);
-                        exam.rumble = pad.rumble(now);
-                        ds4Log("output test: light=%d rumble=%d", static_cast<int>(exam.led), static_cast<int>(exam.rumble));
+                        output.lightIndex = (output.lightIndex + 1) % static_cast<int>(LightColors.size());
+                        output.led = pad.light(LightColors[output.lightIndex]);
+                        output.rumble = pad.rumble(now);
+                        ds4Log("output test: light=%d rumble=%d", static_cast<int>(output.led), static_cast<int>(output.rumble));
                     }
-                    exam.sample(now, s);
                 }
 
-                draw(ui, s, exam, model);
+                draw(ui, s, model);
                 SDL_RenderPresent(renderer);
 #ifdef DS4_PS4
                 // OpenOrbis presents the window surface on the next video flip.
