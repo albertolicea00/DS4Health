@@ -48,7 +48,7 @@ Each frame polls SDL events, reads one controller snapshot, handles newly presse
 1. The PS4 target cross-compiles both source files into `build/ps4/`. LLD links the ELF with the OpenOrbis linker script and startup object.
 2. `create-fself` converts that ELF into `eboot.bin`.
 3. `PkgTool.Core` creates `param.sfo` using values from [`sce_sys/metadata.mk`](sce_sys/metadata.mk). The Makefile stages the executable, icon, font, license, and OpenOrbis sample modules under `build/package/`.
-4. `create-gp4` describes the staged files, then `PkgTool.Core` assembles the `.pkg` in the project root.
+4. `create-gp4` describes the staged files, then `PkgTool.Core` assembles the `.pkg` in `dist/`.
 
 Set `OO_PS4_TOOLCHAIN` to the SDK root and `PS4_PORTLIBS` if the portlibs use a separate prefix. Use `PS4_TTF_LIBS` to override the static font-library link flags. The Makefile also accepts `PS4_CXX`, `PS4_LD`, `PS4_BIN`, `CREATE_FSELF`, `CREATE_GP4`, `PKG_TOOL`, `RIGHT_SPRX`, and `MODULE_DIR`. Use absolute paths for publishing-tool overrides and run `make clean` before switching SDKs or link flags.
 

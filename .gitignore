@@ -1,7 +1,6 @@
 # Build and packaging outputs
 /build/
-/eboot.bin
-/*.pkg
+/dist/
 *.o
 *.d
 *.elf

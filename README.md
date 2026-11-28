@@ -41,12 +41,12 @@ export OO_PS4_TOOLCHAIN=/absolute/path/to/OpenOrbis/PS4Toolchain
 make -j4
 ```
 
-The build writes `eboot.bin` and `IV0000-BREW00437_00-DS4HEALTH0000000-v<VERSION>.pkg` (for example `-v01.00.pkg`) to the project root. Install the package through the Package Installer on a PS4 already configured to run homebrew packages.
+The build writes `eboot.bin` and `IV0000-BREW00437_00-DS4HEALTH0000000-v<VERSION>.pkg` (for example `-v01.00.pkg`) to `dist/`. Install the package through the Package Installer on a PS4 already configured to run homebrew packages.
 
 | Command | Output |
 | --- | --- |
 | `make` | PS4 executable and installable package |
-| `make eboot.bin` | PS4 executable |
+| `make eboot` | PS4 executable |
 | `make pkg` | Installable package |
 | `make clean` | Removes generated build outputs |
 

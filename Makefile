@@ -10,7 +10,7 @@ include sce_sys/metadata.mk
 #   tags and GitHub releases, for example v01.01.
 # - CONTENT_ID is stored inside the package and stays the same for every version.
 #   Never change CONTENT_ID or TITLE_ID. The console uses them to identify the app.
-# - To release, raise VERSION and run make. The package is written as
+# - To release, raise VERSION and run make. The package is written to dist/ as
 #   <CONTENT_ID>-v<VERSION>.pkg (for example ...DS4HEALTH0000000-v01.01.pkg). Upload it as is.
 # - Each release ships as a new base package (CATEGORY gd), not a patch package (gp).
 #   If the console still shows the old version after installing, delete the app from the
@@ -18,9 +18,11 @@ include sce_sys/metadata.mk
 
 BUILD := build
 STAGE := $(BUILD)/package
+DIST := dist
+EBOOT := $(DIST)/eboot.bin
 SOURCES := src/main.cpp src/pad.cpp
 OBJECTS := $(patsubst src/%.cpp,$(BUILD)/ps4/%.o,$(SOURCES))
-PACKAGE := $(CONTENT_ID)-v$(VERSION).pkg
+PACKAGE := $(DIST)/$(CONTENT_ID)-v$(VERSION).pkg
 
 TOOLCHAIN := $(OO_PS4_TOOLCHAIN)
 HOST_OS := $(shell uname -s)
@@ -55,8 +57,9 @@ PS4_LIBS := $(PS4_TTF_LIBS) -lSDL2 -lc++ -lSceUserService -lSceVideoOut \
 PKG_FILES := eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/about/right.sprx \
 	sce_module/libc.prx sce_module/libSceFios2.prx assets/font.ttf assets/OFL.txt
 
-.PHONY: all pkg desktop clean check-ps4 check-pkg check-desktop
-all: eboot.bin $(PACKAGE)
+.PHONY: all eboot pkg desktop clean check-ps4 check-pkg check-desktop
+all: $(EBOOT) $(PACKAGE)
+eboot: $(EBOOT)
 pkg: $(PACKAGE)
 
 check-ps4:
@@ -80,7 +83,8 @@ $(BUILD)/ps4/%.o: src/%.cpp Makefile | check-ps4
 
 -include $(OBJECTS:.o=.d)
 
-eboot.bin: $(OBJECTS) | check-ps4
+$(EBOOT): $(OBJECTS) | check-ps4
+	@mkdir -p "$(@D)"
 	"$(PS4_LD)" -m elf_x86_64 -pie --script "$(TOOLCHAIN)/link.x" --eh-frame-hdr \
 		-L"$(PS4_PORTLIBS)/lib" -L"$(TOOLCHAIN)/lib" -o "$(BUILD)/ps4/DS4Health.elf" \
 		$(OBJECTS) "$(TOOLCHAIN)/lib/crt1.o" $(PS4_LIBS)
@@ -101,9 +105,9 @@ $(STAGE)/sce_sys/param.sfo: sce_sys/metadata.mk Makefile | check-pkg
 	"$(PKG_TOOL)" sfo_setentry "$@" TITLE_ID --type Utf8 --maxsize 12 --value "$(TITLE_ID)"
 	"$(PKG_TOOL)" sfo_setentry "$@" VERSION --type Utf8 --maxsize 8 --value "$(VERSION)"
 
-$(PACKAGE): eboot.bin $(STAGE)/sce_sys/param.sfo sce_sys/icon0.png assets/font.ttf assets/OFL.txt | check-pkg
+$(PACKAGE): $(EBOOT) $(STAGE)/sce_sys/param.sfo sce_sys/icon0.png assets/font.ttf assets/OFL.txt | check-pkg
 	@mkdir -p "$(STAGE)/sce_sys/about" "$(STAGE)/sce_module" "$(STAGE)/assets"
-	cp eboot.bin "$(STAGE)/eboot.bin"
+	cp "$(EBOOT)" "$(STAGE)/eboot.bin"
 	cp sce_sys/icon0.png "$(STAGE)/sce_sys/icon0.png"
 	cp assets/font.ttf assets/OFL.txt "$(STAGE)/assets/"
 	cp "$(RIGHT_SPRX)" "$(STAGE)/sce_sys/about/right.sprx"
@@ -111,6 +115,7 @@ $(PACKAGE): eboot.bin $(STAGE)/sce_sys/param.sfo sce_sys/icon0.png assets/font.t
 	cd "$(STAGE)" && "$(CREATE_GP4)" -out DS4Health.gp4 --content-id="$(CONTENT_ID)" --files "$(PKG_FILES)"
 	rm -f "$(STAGE)/$(CONTENT_ID).pkg"
 	"$(PKG_TOOL)" pkg_build "$(STAGE)/DS4Health.gp4" "$(STAGE)"
+	@mkdir -p "$(@D)"
 	mv "$(STAGE)/$(CONTENT_ID).pkg" "$@"
 
 check-desktop:
@@ -125,4 +130,4 @@ $(BUILD)/ds4health: $(SOURCES) src/pad.h Makefile | check-desktop
 
 clean:
 	rm -rf "$(BUILD)"
-	rm -f eboot.bin "$(CONTENT_ID)"*.pkg
+	rm -f "$(EBOOT)" "$(DIST)/$(CONTENT_ID)"*.pkg
