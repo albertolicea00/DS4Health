@@ -6,6 +6,7 @@
 *.elf
 *.oelf
 *.dSYM/
+/*.log
 
 # Operating system files
 .DS_Store
