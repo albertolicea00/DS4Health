@@ -3,6 +3,7 @@
 #include <SDL_ttf.h>
 #include "pad.h"
 #include "log.h"
+#include "controller3d.h"
 
 #include <algorithm>
 #include <array>
@@ -26,7 +27,6 @@ constexpr SDL_Color Mint{85, 233, 185, 255};
 constexpr SDL_Color Blue{95, 190, 255, 255};
 constexpr SDL_Color Amber{255, 203, 122, 255};
 constexpr SDL_Color Pink{255, 129, 155, 255};
-constexpr SDL_Color Trail{48, 129, 114, 255};
 constexpr std::array<SDL_Color, 4> LightColors{{{255, 0, 0, 255}, {0, 255, 0, 255},
                                                 {0, 0, 255, 255}, {255, 255, 255, 255}}};
 constexpr const char* LightNames[] = {"Red", "Green", "Blue", "White"};
@@ -62,6 +62,7 @@ public:
     }
 
     void color(SDL_Color c) { SDL_SetRenderDrawColor(renderer, c.r, c.g, c.b, c.a); }
+    SDL_Renderer* getRenderer() const { return renderer; }
 
     void fill(int x, int y, int w, int h, SDL_Color c) {
         if (w <= 0 || h <= 0) return;
@@ -349,87 +350,48 @@ void buttons(Screen& ui, const PadState& s, const Exam& exam) {
     ui.text(173, 925, s.connected ? outputText(exam.rumble) : "--", Body, exam.rumble == Output::Failed ? Amber : White);
 }
 
-void stick(Screen& ui, int x, int i, const PadState& s, const Exam& exam) {
-    const int cx = x + 164;
-    constexpr int cy = 494;
-    constexpr int radius = 90;
-    const auto& history = exam.range[i];
-    const SDL_Color accent = i == 0 ? Mint : Blue;
-    ui.text(cx, 373, i == 0 ? "LEFT" : "RIGHT", Small, accent, 0, true);
-    ui.line(cx - 122, cy, cx + 122, cy, Line);
-    ui.line(cx, cy - 122, cx, cy + 122, Line);
-    ui.ring(cx, cy, radius / 2, Line);
-    ui.ring(cx, cy, radius, Muted);
-    int covered = 0;
-    float error = 0;
-    for (int j = 0; j < StickRange::Sectors; ++j) {
-        const float r = history.peak[j];
-        if (r == 0) continue;
-        const float a = j * (2 * Pi / StickRange::Sectors);
-        ui.dot(cx + static_cast<int>(std::lround(radius * r * std::cos(a))),
-               cy + static_cast<int>(std::lround(radius * r * std::sin(a))), 3, Trail);
-        ++covered;
-        error += std::abs(r - 1);
-    }
-    const auto p = s.sticks[i];
-    const auto r = exam.rest[i];
-    const int px = cx + static_cast<int>(std::lround(radius * axis(p.x)));
-    const int py = cy + static_cast<int>(std::lround(radius * axis(p.y)));
-    if (s.connected) {
-        ui.line(px - 10, py, px + 10, py, accent);
-        ui.line(px, py - 10, px, py + 10, accent);
-        ui.ring(px, py, 5, accent);
-    }
-    ui.text(cx, 615, s.connected ? format("X %03d    Y %03d", p.x, p.y) : "X ---    Y ---", Value, White, 0, true);
-    ui.text(cx, 657, exam.restValid ? format("Drift  X %+d   Y %+d", r.x - 128, r.y - 128) : "Drift  --",
-            Body, Muted, 0, true);
-    ui.text(cx, 691, s.connected ? format("Range  X %d-%d  Y %d-%d", history.low.x, history.high.x,
-                                         history.low.y, history.high.y) : "Range  --",
-            Small, Muted, 306, true);
-    const auto circularity = covered == StickRange::Sectors ? format("Circularity error  %.1f%%", 100 * error / covered)
-                                                           : format("Sweep coverage  %d / %d", covered, StickRange::Sectors);
-    ui.text(cx, 720, circularity, Small, accent, 0, true);
-}
-
-void sticksAndTouch(Screen& ui, const PadState& s, const Exam& exam) {
+void controllerView(Screen& ui, const PadState& s, const Exam& exam, Controller3D& model) {
     ui.panel(618, 300, 692, 686);
-    ui.text(642, 319, "Sticks", Heading);
-    stick(ui, 636, 0, s, exam);
-    stick(ui, 964, 1, s, exam);
-    ui.line(642, 764, 1286, 764, Line);
-    ui.text(642, 781, "Touchpad", Heading);
-    const char* touchStatus = !s.connected ? "Waiting for controller" : s.touch ? "" : Restricted;
-    ui.text(835, 787, touchStatus, Small, Muted);
-    const int x = 642, y = 834, w = 354, h = 126;
-    ui.fill(x, y, w, h, Tile);
-    ui.outline(x, y, w, h, Line);
-    ui.line(x + w / 2, y + 1, x + w / 2, y + h - 2, Line);
-    const bool raw = s.touchWidth > 0 && s.touchHeight > 0;
-    for (std::size_t i = 0; i < s.fingers.size(); ++i) {
-        const auto f = s.fingers[i];
-        const SDL_Color accent = i == 0 ? Mint : Blue;
-        auto reading = std::string("--");
-        if (f.active) {
-#ifdef DS4_PS4
-            reading = format("%.0f, %.0f", f.x, f.y);
-#else
-            reading = format("%.3f, %.3f", f.x, f.y);
-#endif
-            const float nx = raw ? f.x / std::max(s.touchWidth - 1, 1) : f.x;
-            const float ny = raw ? f.y / std::max(s.touchHeight - 1, 1) : f.y;
-#ifdef DS4_PS4
-            const bool positioned = raw;
-#else
-            const bool positioned = true;
-#endif
-            if (positioned && nx >= 0 && nx <= 1 && ny >= 0 && ny <= 1) {
-                ui.dot(x + 9 + static_cast<int>(nx * (w - 18)), y + 9 + static_cast<int>(ny * (h - 18)), 7, accent);
-            }
+    ui.text(642, 319, "Live DualShock 4", Heading);
+    ui.text(1040, 327, s.connected ? "INPUT ACTIVE" : "WAITING FOR CONTROLLER", Small,
+            s.connected ? Mint : Amber);
+    model.draw(ui.getRenderer(), s, 642, 362, 644, 402);
+    ui.line(642, 773, 1286, 773, Line);
+    const auto left = s.connected ? format("L  X %03d  Y %03d", s.sticks[0].x, s.sticks[0].y) : "L  ---";
+    const auto right = s.connected ? format("R  X %03d  Y %03d", s.sticks[1].x, s.sticks[1].y) : "R  ---";
+    ui.text(642, 791, left, Body, Mint);
+    ui.text(962, 791, right, Body, Blue);
+    std::array<int, 2> coverage{};
+    std::array<float, 2> circularity{};
+    for (int i = 0; i < 2; ++i) {
+        for (const float radius : exam.range[i].peak) {
+            if (radius <= 0) continue;
+            ++coverage[i];
+            circularity[i] += std::abs(radius - 1.0f);
         }
-        ui.text(1020, 838 + static_cast<int>(i) * 52, format("Finger %d", static_cast<int>(i) + 1), Small, accent);
-        ui.text(1141, 835 + static_cast<int>(i) * 52, reading, Body, White, 145);
+        if (coverage[i] == StickRange::Sectors) circularity[i] *= 100.0f / coverage[i];
     }
-    if (raw) ui.text(1020, 936, format("%d x %d coordinates", s.touchWidth, s.touchHeight), Small, Muted);
+    ui.text(642, 832, s.connected ? format("L2 %03d", s.triggers[0]) : "L2 ---", Small, Muted);
+    ui.fill(733, 838, 190, 13, Tile);
+    if (s.connected) ui.fill(733, 838, 190 * s.triggers[0] / 255, 13, Mint);
+    ui.text(962, 832, s.connected ? format("R2 %03d", s.triggers[1]) : "R2 ---", Small, Muted);
+    ui.fill(1053, 838, 190, 13, Tile);
+    if (s.connected) ui.fill(1053, 838, 190 * s.triggers[1] / 255, 13, Blue);
+    const int fingers = static_cast<int>(s.fingers[0].active) + static_cast<int>(s.fingers[1].active);
+    ui.text(642, 875, format("Touchpad  %s%s", s.connected ? (s.touch ? "available" : Restricted) : "--",
+                              fingers ? format("  /  %d finger%s", fingers, fingers == 1 ? "" : "s").c_str() : ""),
+            Small, fingers ? Mint : Muted, 644);
+    const auto drift = exam.restValid
+        ? format("Rest offset  L X %+d Y %+d    R X %+d Y %+d", exam.rest[0].x - 128, exam.rest[0].y - 128,
+                 exam.rest[1].x - 128, exam.rest[1].y - 128)
+        : std::string("Rest offset  --");
+    const auto leftCircle = coverage[0] == StickRange::Sectors ? format("%.1f%%", circularity[0]) : "--";
+    const auto rightCircle = coverage[1] == StickRange::Sectors ? format("%.1f%%", circularity[1]) : "--";
+    ui.text(642, 911, drift, Small, Muted);
+    ui.text(642, 933, format("Sweep L %02d/%02d  %s    R %02d/%02d  %s",
+                             coverage[0], StickRange::Sectors, leftCircle.c_str(),
+                             coverage[1], StickRange::Sectors, rightCircle.c_str()), Small, White);
+    ui.text(642, 958, "3D model: larf  |  CC BY 4.0", Small, Muted);
 }
 
 void diagnostics(Screen& ui, const PadState& s, const Exam& exam) {
@@ -484,11 +446,11 @@ void diagnostics(Screen& ui, const PadState& s, const Exam& exam) {
     if (s.connected && s.portType >= 0) ui.text(1358, 951, format("Pad connection class  %d", s.portType), Small, Muted);
 }
 
-void draw(Screen& ui, const PadState& pad, const Exam& exam) {
+void draw(Screen& ui, const PadState& pad, const Exam& exam, Controller3D& model) {
     ui.fill(0, 0, Width, Height, Background);
     overview(ui, pad);
     buttons(ui, pad, exam);
-    sticksAndTouch(ui, pad, exam);
+    controllerView(ui, pad, exam, model);
     diagnostics(ui, pad, exam);
     ui.text(64, 1011, "Options + Triangle  Capture center    /    Options + Square  Clear sweep    /    Options + R1  Next slot",
             Small, Muted, 1196);
@@ -505,12 +467,14 @@ int run() {
     constexpr int position = 0;
     constexpr Uint32 flags = 0;
     constexpr const char* fontPath = "/app0/assets/font.ttf";
+    constexpr const char* modelPath = "/app0/assets/dualshock4";
 #else
     constexpr int windowWidth = 1280;
     constexpr int windowHeight = 720;
     constexpr int position = SDL_WINDOWPOS_CENTERED;
     constexpr Uint32 flags = SDL_WINDOW_RESIZABLE;
     constexpr const char* fontPath = "assets/font.ttf";
+    constexpr const char* modelPath = "assets/dualshock4";
 #endif
     auto* window = SDL_CreateWindow("DS4Health", position, position, windowWidth, windowHeight, flags);
     if (!window) {
@@ -529,6 +493,8 @@ int run() {
     if (renderer) {
         Screen ui(renderer);
         if (ui.load(fontPath) && SDL_RenderSetLogicalSize(renderer, Width, Height) == 0) {
+            Controller3D model;
+            if (!model.load(renderer, modelPath)) ds4Log("3D controller view unavailable; check packaged model files");
             Pad pad;
             Exam exam;
             int previousSlot = 0;
@@ -602,7 +568,7 @@ int run() {
                     exam.sample(now, s);
                 }
 
-                draw(ui, s, exam);
+                draw(ui, s, exam, model);
                 SDL_RenderPresent(renderer);
 #ifdef DS4_PS4
                 // OpenOrbis presents the window surface on the next video flip.

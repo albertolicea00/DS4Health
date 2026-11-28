@@ -20,7 +20,7 @@ BUILD := build
 STAGE := $(BUILD)/package
 DIST := dist
 EBOOT := $(DIST)/eboot.bin
-SOURCES := src/main.cpp src/pad.cpp
+SOURCES := src/main.cpp src/pad.cpp src/controller3d.cpp
 OBJECTS := $(patsubst src/%.cpp,$(BUILD)/ps4/%.o,$(SOURCES))
 PACKAGE := $(DIST)/$(CONTENT_ID)-v$(VERSION).pkg
 
@@ -54,8 +54,9 @@ PS4_CXXFLAGS := $(COMMON_CXXFLAGS) --target=x86_64-pc-freebsd12-elf -fPIC -funwi
 	-isystem "$(TOOLCHAIN)/include" -isystem "$(TOOLCHAIN)/include/SDL2"
 PS4_LIBS := $(PS4_TTF_LIBS) -lSDL2 -lc++ -lSceUserService -lSceVideoOut \
 	-lSceAudioOut -lScePad -lSceSysmodule -lm -lc -lkernel
+MODEL_FILES := $(wildcard assets/dualshock4/*.obj) assets/dualshock4/info.txt assets/dualshock4/ATTRIBUTION.txt
 PKG_FILES := eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/about/right.sprx \
-	sce_module/libc.prx sce_module/libSceFios2.prx assets/font.ttf assets/OFL.txt
+	sce_module/libc.prx sce_module/libSceFios2.prx assets/font.ttf assets/OFL.txt $(MODEL_FILES)
 
 .PHONY: all eboot pkg desktop clean check-ps4 check-pkg check-desktop
 all: $(EBOOT) $(PACKAGE)
@@ -105,11 +106,12 @@ $(STAGE)/sce_sys/param.sfo: sce_sys/metadata.mk Makefile | check-pkg
 	"$(PKG_TOOL)" sfo_setentry "$@" TITLE_ID --type Utf8 --maxsize 12 --value "$(TITLE_ID)"
 	"$(PKG_TOOL)" sfo_setentry "$@" VERSION --type Utf8 --maxsize 8 --value "$(VERSION)"
 
-$(PACKAGE): $(EBOOT) $(STAGE)/sce_sys/param.sfo sce_sys/icon0.png assets/font.ttf assets/OFL.txt | check-pkg
-	@mkdir -p "$(STAGE)/sce_sys/about" "$(STAGE)/sce_module" "$(STAGE)/assets"
+$(PACKAGE): $(EBOOT) $(STAGE)/sce_sys/param.sfo sce_sys/icon0.png assets/font.ttf assets/OFL.txt $(MODEL_FILES) | check-pkg
+	@mkdir -p "$(STAGE)/sce_sys/about" "$(STAGE)/sce_module" "$(STAGE)/assets/dualshock4"
 	cp "$(EBOOT)" "$(STAGE)/eboot.bin"
 	cp sce_sys/icon0.png "$(STAGE)/sce_sys/icon0.png"
 	cp assets/font.ttf assets/OFL.txt "$(STAGE)/assets/"
+	cp $(MODEL_FILES) "$(STAGE)/assets/dualshock4/"
 	cp "$(RIGHT_SPRX)" "$(STAGE)/sce_sys/about/right.sprx"
 	cp "$(MODULE_DIR)/libc.prx" "$(MODULE_DIR)/libSceFios2.prx" "$(STAGE)/sce_module/"
 	cd "$(STAGE)" && "$(CREATE_GP4)" -out DS4Health.gp4 --content-id="$(CONTENT_ID)" --files "$(PKG_FILES)"
@@ -123,7 +125,7 @@ check-desktop:
 		printf '%s\n' 'Install desktop SDL2 (2.0.18 or newer), SDL2_ttf, and pkg-config.' >&2; exit 1; }
 
 desktop: $(BUILD)/ds4health
-$(BUILD)/ds4health: $(SOURCES) src/pad.h Makefile | check-desktop
+$(BUILD)/ds4health: $(SOURCES) src/pad.h src/controller3d.h src/log.h Makefile | check-desktop
 	@mkdir -p "$(@D)"
 	$(CXX) $(COMMON_CXXFLAGS) $$(pkg-config --cflags sdl2 SDL2_ttf) $(SOURCES) \
 		-o "$@" $$(pkg-config --libs sdl2 SDL2_ttf)

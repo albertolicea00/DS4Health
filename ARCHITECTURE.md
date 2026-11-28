@@ -9,6 +9,8 @@ DS4Health is a single-process C++17 application. Both builds share one SDL2 dash
 | [`src/main.cpp`](src/main.cpp) | SDL2 and SDL2_ttf lifecycle, frame loop, controller shortcuts, stick measurements, and dashboard rendering. |
 | [`src/pad.h`](src/pad.h) | Controller interface and shared types for buttons, axes, sensors, metadata, and output results. |
 | [`src/pad.cpp`](src/pad.cpp) | Controller discovery, selection, input sampling, and hardware outputs for each platform. |
+| [`src/controller3d.cpp`](src/controller3d.cpp) | Loads the attributed OBJ parts and rasterizes the live, animated controller into an SDL texture. |
+| [`assets/dualshock4/`](assets/dualshock4/) | Separate controller meshes and the model's CC BY 4.0 attribution. |
 | [`assets/`](assets/) | Bundled Lato font and its license. |
 | [`sce_sys/`](sce_sys/) | Package metadata template and PS4 home screen icon. |
 | [`Makefile`](Makefile) | Desktop compilation, PS4 cross-compilation, and package assembly. |
@@ -22,14 +24,16 @@ flowchart LR
     Pad --> State["PadState snapshot"]
     State --> Exam["Exam: sweep, drift, and diagnostics"]
     State --> UI["Screen: SDL2 and SDL2_ttf"]
+    State --> Model["Controller3D: OBJ software rasterizer"]
     Exam --> UI
+    Model --> UI
     State --> Actions["Controller combos"]
     Keys["Desktop shortcuts"] --> Actions
     Actions --> Exam
     Actions --> Outputs["Pad: slot selection, LED, and rumble"]
 ```
 
-Each frame polls SDL events, reads one controller snapshot, handles newly pressed combos, updates the current exam, and renders the 1920 × 1080 logical canvas. PS4 draws to the SDL window surface and presents it through the OpenOrbis video driver. Desktop uses a vsynced renderer when available and falls back to software rendering. The renderer keeps the most recent text texture for each field in a bounded cache.
+Each frame polls SDL events, reads one controller snapshot, handles newly pressed combos, updates the current exam, and renders the 1920 × 1080 logical canvas. The controller preview transforms the separated button, stick, trigger, and touchpad meshes from that snapshot, rasterizes them into a 640 × 400 SDL texture, and displays the texture in the dashboard. PS4 draws to the SDL window surface and presents it through the OpenOrbis video driver. Desktop uses a vsynced renderer when available and falls back to software rendering. The renderer keeps the most recent text texture for each field in a bounded cache.
 
 ### Controller backends
 
@@ -45,9 +49,9 @@ Each frame polls SDL events, reads one controller snapshot, handles newly presse
 
 ## Build and package flow
 
-1. The PS4 target cross-compiles both source files into `build/ps4/`. LLD links the ELF with the OpenOrbis linker script and startup object.
+1. The PS4 target cross-compiles the C++ sources into `build/ps4/`. LLD links the ELF with the OpenOrbis linker script and startup object.
 2. `create-fself` converts that ELF into `eboot.bin`.
-3. `PkgTool.Core` creates `param.sfo` using values from [`sce_sys/metadata.mk`](sce_sys/metadata.mk). The Makefile stages the executable, icon, font, license, and OpenOrbis sample modules under `build/package/`.
+3. `PkgTool.Core` creates `param.sfo` using values from [`sce_sys/metadata.mk`](sce_sys/metadata.mk). The Makefile stages the executable, icon, font, attributed controller meshes, and OpenOrbis sample modules under `build/package/`.
 4. `create-gp4` describes the staged files, then `PkgTool.Core` assembles the `.pkg` in `dist/`.
 
 Set `OO_PS4_TOOLCHAIN` to the SDK root and `PS4_PORTLIBS` if the portlibs use a separate prefix. Use `PS4_TTF_LIBS` to override the static font-library link flags. The Makefile also accepts `PS4_CXX`, `PS4_LD`, `PS4_BIN`, `CREATE_FSELF`, `CREATE_GP4`, `PKG_TOOL`, `RIGHT_SPRX`, and `MODULE_DIR`. Use absolute paths for publishing-tool overrides and run `make clean` before switching SDKs or link flags.

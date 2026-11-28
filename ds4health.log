@@ -1,0 +1,6 @@
+
+--- DS4Health session ---
+startup
+3D controller loaded: 27 meshes from assets/dualshock4
+SDL_QUIT received
+shutdown; result=0
