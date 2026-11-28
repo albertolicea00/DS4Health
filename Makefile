@@ -3,11 +3,24 @@
 
 include sce_sys/metadata.mk
 
+# Versioning and releases
+# - The PS4 reads the app version from VERSION in sce_sys/metadata.mk, which is written to
+#   param.sfo as APP_VER and VERSION. The format must be XX.YY (01.00, 01.01, 01.10).
+#   Semantic versions such as 1.0.0 are not accepted. Use the same XX.YY number for git
+#   tags and GitHub releases, for example v01.01.
+# - CONTENT_ID is stored inside the package and stays the same for every version.
+#   Never change CONTENT_ID or TITLE_ID. The console uses them to identify the app.
+# - To release, raise VERSION and run make. The package is written as
+#   <CONTENT_ID>-v<VERSION>.pkg (for example ...DS4HEALTH0000000-v01.01.pkg). Upload it as is.
+# - Each release ships as a new base package (CATEGORY gd), not a patch package (gp).
+#   If the console still shows the old version after installing, delete the app from the
+#   home screen and install the package again.
+
 BUILD := build
 STAGE := $(BUILD)/package
 SOURCES := src/main.cpp src/pad.cpp
 OBJECTS := $(patsubst src/%.cpp,$(BUILD)/ps4/%.o,$(SOURCES))
-PACKAGE := $(CONTENT_ID).pkg
+PACKAGE := $(CONTENT_ID)-v$(VERSION).pkg
 
 TOOLCHAIN := $(OO_PS4_TOOLCHAIN)
 HOST_OS := $(shell uname -s)
@@ -96,9 +109,9 @@ $(PACKAGE): eboot.bin $(STAGE)/sce_sys/param.sfo sce_sys/icon0.png assets/font.t
 	cp "$(RIGHT_SPRX)" "$(STAGE)/sce_sys/about/right.sprx"
 	cp "$(MODULE_DIR)/libc.prx" "$(MODULE_DIR)/libSceFios2.prx" "$(STAGE)/sce_module/"
 	cd "$(STAGE)" && "$(CREATE_GP4)" -out DS4Health.gp4 --content-id="$(CONTENT_ID)" --files "$(PKG_FILES)"
-	rm -f "$(STAGE)/$@"
+	rm -f "$(STAGE)/$(CONTENT_ID).pkg"
 	"$(PKG_TOOL)" pkg_build "$(STAGE)/DS4Health.gp4" "$(STAGE)"
-	mv "$(STAGE)/$@" "$@"
+	mv "$(STAGE)/$(CONTENT_ID).pkg" "$@"
 
 check-desktop:
 	@pkg-config --exists 'sdl2 >= 2.0.18' SDL2_ttf || { \
@@ -112,4 +125,4 @@ $(BUILD)/ds4health: $(SOURCES) src/pad.h Makefile | check-desktop
 
 clean:
 	rm -rf "$(BUILD)"
-	rm -f eboot.bin "$(PACKAGE)"
+	rm -f eboot.bin "$(CONTENT_ID)"*.pkg
