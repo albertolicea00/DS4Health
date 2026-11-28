@@ -2,7 +2,7 @@
 
 DS4Health is a PlayStation 4 homebrew app designed and supported for testing DualShock 4 controllers. Other controllers, including DualSense, may work partially, but they are not officially supported and the app is not designed or tested for them.
 
-Use the 1080p dashboard to watch DualShock 4 input in real time. The live 3D controller view moves its sticks and touch points and responds to button and trigger presses.
+Use the 1080p dashboard to watch DualShock 4 input in real time. The live 3D controller view moves its sticks and touch points, responds to button and trigger presses, and follows the controller's physical orientation when motion sensors are available.
 
 ## Controller tests
 

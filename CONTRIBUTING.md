@@ -123,6 +123,8 @@ SDL_JOYSTICK_DEVICE=/dev/input/js0 SDL_JOYSTICK_HIDAPI=0 SDL_JOYSTICK_HIDAPI_PS4
 
 Use the joystick path shown by `ls /dev/input/js*` if it is not `js0`. In WSL, SDL may need this explicit Linux joystick device path even when the kernel has created `/dev/input/js0`. The HIDAPI variables make SDL use the Linux joystick device path for this setup. For multiple controllers, SDL accepts a comma-separated list such as `SDL_JOYSTICK_DEVICE=/dev/input/js0,/dev/input/js1`. If the device node is missing, check `usbipd list` for the `Attached` state and reconnect the USB cable. To return the controller to Windows, detach it from PowerShell:
 
+This WSL fallback exposes the joystick controls. Motion tracking depends on SDL exposing both gyro and accelerometer sensors; DS4Health logs their availability when it opens the controller. If the log reports `gyro=0` or `accel=0`, that SDL backend cannot provide full motion tracking in this setup.
+
 ```powershell
 usbipd detach --busid <BUSID>
 ```

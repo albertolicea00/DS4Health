@@ -20,6 +20,7 @@ template <class T> auto padAccel(const T& d, long) -> decltype((d.vel)) { return
 template <class T> auto padGyro(const T& d, int) -> decltype((d.angularVelocity)) { return d.angularVelocity; }
 template <class T> auto padGyro(const T& d, long) -> decltype((d.acell)) { return d.acell; }
 
+// Share and PS are not reported by the standard scePadReadState button mask.
 constexpr std::array<std::uint32_t, ButtonCount> padButtons{
     ORBIS_PAD_BUTTON_CROSS, ORBIS_PAD_BUTTON_CIRCLE, ORBIS_PAD_BUTTON_SQUARE,
     ORBIS_PAD_BUTTON_TRIANGLE, ORBIS_PAD_BUTTON_UP, ORBIS_PAD_BUTTON_DOWN,
@@ -28,7 +29,7 @@ constexpr std::array<std::uint32_t, ButtonCount> padButtons{
     ORBIS_PAD_BUTTON_TOUCH_PAD
 };
 
-bool finite(const std::array<float, 3>& values) {
+template <std::size_t N> bool finite(const std::array<float, N>& values) {
     return std::all_of(values.begin(), values.end(), [](float value) { return std::isfinite(value); });
 }
 
@@ -178,6 +179,10 @@ PadState Pad::read(Uint32 now) {
     const auto& a = padAccel(data, 0);
     s.angular = {{g.x, g.y, g.z}};
     s.acceleration = {{a.x, a.y, a.z}};
+    s.attitude = {{data.orientation.x, data.orientation.y, data.orientation.z, data.orientation.w}};
+    const float attitudeLength = std::sqrt(s.attitude[0] * s.attitude[0] + s.attitude[1] * s.attitude[1] +
+                                           s.attitude[2] * s.attitude[2] + s.attitude[3] * s.attitude[3]);
+    s.attitudeValid = motion && finite(s.attitude) && attitudeLength > 0.5f;
     s.gyro = motion && finite(s.angular);
     // An all-zero acceleration vector can be returned when the port supplies no motion samples.
     s.accel = motion && finite(s.acceleration) && (a.x != 0 || a.y != 0 || a.z != 0);
@@ -209,6 +214,8 @@ int axisByte(Sint16 v) { return (static_cast<int>(v) + 32768) / 256; }
 int triggerByte(Sint16 v) { return (std::max(0, static_cast<int>(v)) * 255 + 16383) / 32767; }
 
 constexpr std::array<SDL_GameControllerButton, ButtonCount> sdlButtons{
+    // SDL face buttons are named by Xbox position: south/east/west/north.
+    // Translate those positions to the DS4's Cross/Circle/Square/Triangle labels.
     SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B, SDL_CONTROLLER_BUTTON_X,
     SDL_CONTROLLER_BUTTON_Y, SDL_CONTROLLER_BUTTON_DPAD_UP, SDL_CONTROLLER_BUTTON_DPAD_DOWN,
     SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
@@ -230,6 +237,12 @@ void Pad::open(int index) {
     slot = index;
     gyroEnabled = controller && SDL_GameControllerSetSensorEnabled(controller, SDL_SENSOR_GYRO, SDL_TRUE) == 0;
     accelEnabled = controller && SDL_GameControllerSetSensorEnabled(controller, SDL_SENSOR_ACCEL, SDL_TRUE) == 0;
+    if (controller) {
+        char* mapping = SDL_GameControllerMapping(controller);
+        ds4Log("SDL controller mapping: %s", mapping ? mapping : "unavailable");
+        SDL_free(mapping);
+        ds4Log("SDL controller sensors: gyro=%d accel=%d", gyroEnabled ? 1 : 0, accelEnabled ? 1 : 0);
+    }
 }
 
 void Pad::stopOutputs() {

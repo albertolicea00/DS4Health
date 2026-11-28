@@ -21,6 +21,10 @@ struct Vec3 {
     float x = 0, y = 0, z = 0;
 };
 
+struct Quaternion {
+    float w = 1, x = 0, y = 0, z = 0;
+};
+
 Vec3 operator+(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 Vec3 operator-(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
 Vec3 operator*(Vec3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
@@ -31,6 +35,53 @@ Vec3 cross(Vec3 a, Vec3 b) {
 Vec3 normalized(Vec3 v) {
     const float length = std::sqrt(dot(v, v));
     return length > 1e-6f ? v * (1.0f / length) : Vec3{};
+}
+
+Quaternion normalizeQuaternion(Quaternion q) {
+    const float length = std::sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z);
+    return length > 1e-6f ? Quaternion{q.w / length, q.x / length, q.y / length, q.z / length}
+                          : Quaternion{};
+}
+
+Quaternion multiply(Quaternion a, Quaternion b) {
+    return {a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+            a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+            a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w};
+}
+
+Quaternion conjugate(Quaternion q) { return {q.w, -q.x, -q.y, -q.z}; }
+
+Vec3 rotate(Quaternion q, Vec3 v) {
+    const Vec3 axis{q.x, q.y, q.z};
+    const Vec3 twiceCross = cross(axis, v) * 2.0f;
+    return v + twiceCross * q.w + cross(axis, twiceCross);
+}
+
+Quaternion fromTo(Vec3 from, Vec3 to) {
+    from = normalized(from);
+    to = normalized(to);
+    const float cosine = std::clamp(dot(from, to), -1.0f, 1.0f);
+    if (cosine < -0.9999f) {
+        Vec3 axis = normalized(cross(from, {1, 0, 0}));
+        if (dot(axis, axis) < 1e-6f) axis = normalized(cross(from, {0, 1, 0}));
+        return {0, axis.x, axis.y, axis.z};
+    }
+    const Vec3 axis = cross(from, to);
+    return normalizeQuaternion({1.0f + cosine, axis.x, axis.y, axis.z});
+}
+
+Quaternion fromAngularVelocity(Vec3 angular, float seconds) {
+    const float speed = std::sqrt(dot(angular, angular));
+    if (speed < 1e-6f) return {};
+    const float halfAngle = speed * seconds * 0.5f;
+    const float scale = std::sin(halfAngle) / speed;
+    return {std::cos(halfAngle), angular.x * scale, angular.y * scale, angular.z * scale};
+}
+
+Vec3 sensorToModel(Vec3 value) {
+    // DS4 sensor axes are X across the grips, Y along the shell and Z through the face.
+    return {value.x, value.z, -value.y};
 }
 
 struct Mesh {
@@ -116,7 +167,7 @@ bool buttonPressed(const PadState& pad, const std::string& name) {
     return false;
 }
 
-Vec3 transformed(const Mesh& mesh, Vec3 p, const PadState& pad) {
+Vec3 transformed(const Mesh& mesh, Vec3 p, const PadState& pad, Quaternion orientation) {
     const bool leftStick = mesh.name == "left_stick.obj" || mesh.name == "left_cap.obj" || mesh.name == "left_ring.obj";
     const bool rightStick = mesh.name == "right_stick.obj" || mesh.name == "right_cap.obj" || mesh.name == "right_ring.obj";
     if (leftStick || rightStick) {
@@ -156,7 +207,7 @@ Vec3 transformed(const Mesh& mesh, Vec3 p, const PadState& pad) {
     if (buttonPressed(pad, mesh.name)) p.y -= 0.012f;
     if (mesh.name == "left_trigger.obj" && pad.connected) p.y += pad.triggers[0] / 255.0f * 0.008f;
     if (mesh.name == "right_trigger.obj" && pad.connected) p.y += pad.triggers[1] / 255.0f * 0.008f;
-    return p + mesh.position;
+    return rotate(orientation, p + mesh.position);
 }
 
 void drawTriangle(std::vector<Uint32>& pixels, std::vector<float>& depth,
@@ -199,13 +250,98 @@ struct Controller3D::Impl {
     bool ready = false;
     bool hasLastInput = false;
     PadState lastInput{};
+    bool wasConnected = false;
+    bool hasGravityReference = false;
+    bool hasAttitudeReference = false;
+    Vec3 gravityReference{};
+    Uint64 lastMotionCounter = 0;
+    Quaternion orientation{};
+    Quaternion attitudeReference{};
+    Quaternion lastRenderedOrientation{};
 
     ~Impl() {
         if (texture) SDL_DestroyTexture(texture);
         if (format) SDL_FreeFormat(format);
     }
 
+    void updateOrientation(const PadState& pad) {
+        const Uint64 now = SDL_GetPerformanceCounter();
+        if (!pad.connected) {
+            if (wasConnected) {
+                orientation = {};
+                hasGravityReference = false;
+                hasAttitudeReference = false;
+            }
+            wasConnected = false;
+            lastMotionCounter = now;
+            return;
+        }
+        if (!wasConnected) {
+            orientation = {};
+            hasGravityReference = false;
+            hasAttitudeReference = false;
+            wasConnected = true;
+        }
+
+        if (pad.attitudeValid) {
+            const Quaternion attitude = normalizeQuaternion(
+                {pad.attitude[3], pad.attitude[0], pad.attitude[1], pad.attitude[2]});
+            if (!hasAttitudeReference) {
+                attitudeReference = attitude;
+                hasAttitudeReference = true;
+            }
+            const Quaternion sensorDelta = multiply(attitude, conjugate(attitudeReference));
+            constexpr float HalfSqrt2 = 0.70710678118f;
+            const Quaternion sensorToModelRotation{HalfSqrt2, -HalfSqrt2, 0, 0};
+            orientation = normalizeQuaternion(multiply(
+                multiply(sensorToModelRotation, sensorDelta), conjugate(sensorToModelRotation)));
+            lastMotionCounter = SDL_GetPerformanceCounter();
+            return;
+        }
+
+        float seconds = 0.0f;
+        const Uint64 frequency = SDL_GetPerformanceFrequency();
+        if (lastMotionCounter && now > lastMotionCounter && frequency) {
+            seconds = std::clamp(static_cast<float>(now - lastMotionCounter) /
+                                     static_cast<float>(frequency),
+                                 0.0f, 0.05f);
+        }
+        lastMotionCounter = now;
+
+        Vec3 gravity{};
+        const Vec3 acceleration = sensorToModel({pad.acceleration[0], pad.acceleration[1], pad.acceleration[2]});
+        const float accelerationMagnitude = std::sqrt(dot(acceleration, acceleration));
+        const bool gravityValid = pad.accel && std::isfinite(accelerationMagnitude) &&
+                                  accelerationMagnitude >= 5.0f && accelerationMagnitude <= 15.0f;
+        if (gravityValid) {
+            gravity = acceleration * (1.0f / accelerationMagnitude);
+            if (!hasGravityReference) {
+                gravityReference = gravity;
+                hasGravityReference = true;
+            }
+        }
+
+        if (pad.gyro && seconds > 0.0f) {
+            Vec3 angular = sensorToModel({pad.angular[0], pad.angular[1], pad.angular[2]});
+            for (float* axis : {&angular.x, &angular.y, &angular.z}) {
+                if (std::abs(*axis) < 0.025f) *axis = 0.0f;
+            }
+            orientation = normalizeQuaternion(multiply(orientation, fromAngularVelocity(angular, seconds)));
+
+            if (gravityValid && hasGravityReference) {
+                const Quaternion correction = fromTo(rotate(orientation, gravity), gravityReference);
+                const float blend = 1.0f - std::exp(-seconds * 2.0f);
+                const Quaternion partial{1.0f + (correction.w - 1.0f) * blend,
+                                          correction.x * blend, correction.y * blend, correction.z * blend};
+                orientation = normalizeQuaternion(multiply(partial, orientation));
+            }
+        } else if (gravityValid && hasGravityReference) {
+            orientation = fromTo(gravity, gravityReference);
+        }
+    }
+
     bool render(const PadState& pad) {
+        updateOrientation(pad);
         if (!ready) return false;
         bool changed = !hasLastInput || pad.connected != lastInput.connected || pad.buttons != lastInput.buttons ||
                        pad.touchWidth != lastInput.touchWidth || pad.touchHeight != lastInput.touchHeight;
@@ -214,8 +350,13 @@ struct Controller3D::Impl {
                       pad.triggers[i] != lastInput.triggers[i] || pad.fingers[i].active != lastInput.fingers[i].active ||
                       pad.fingers[i].x != lastInput.fingers[i].x || pad.fingers[i].y != lastInput.fingers[i].y;
         }
+        changed = changed || std::abs(orientation.w - lastRenderedOrientation.w) > 1e-5f ||
+                  std::abs(orientation.x - lastRenderedOrientation.x) > 1e-5f ||
+                  std::abs(orientation.y - lastRenderedOrientation.y) > 1e-5f ||
+                  std::abs(orientation.z - lastRenderedOrientation.z) > 1e-5f;
         if (!changed) return true;
         lastInput = pad;
+        lastRenderedOrientation = orientation;
         hasLastInput = true;
         const Uint32 transparent = pack(format, 0, 0, 0, 0);
         std::fill(pixels.begin(), pixels.end(), transparent);
@@ -239,9 +380,9 @@ struct Controller3D::Impl {
                 for (auto& c : color) c = static_cast<Uint8>(std::min(255, c + 60));
             }
             for (const auto& triangle : mesh.triangles) {
-                const Vec3 p0 = transformed(mesh, mesh.vertices[triangle[0]], pad);
-                const Vec3 p1 = transformed(mesh, mesh.vertices[triangle[1]], pad);
-                const Vec3 p2 = transformed(mesh, mesh.vertices[triangle[2]], pad);
+                const Vec3 p0 = transformed(mesh, mesh.vertices[triangle[0]], pad, orientation);
+                const Vec3 p1 = transformed(mesh, mesh.vertices[triangle[1]], pad, orientation);
+                const Vec3 p2 = transformed(mesh, mesh.vertices[triangle[2]], pad, orientation);
                 const Vec3 normal = normalized(cross(p1 - p0, p2 - p0));
                 const float illumination = 0.35f + 0.65f * std::abs(dot(normal, light));
                 auto project = [&](Vec3 p) {

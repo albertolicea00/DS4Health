@@ -41,6 +41,8 @@ struct PadState {
     bool accel = false;
     std::array<float, 3> angular{};
     std::array<float, 3> acceleration{};
+    bool attitudeValid = false;
+    std::array<float, 4> attitude{{0, 0, 0, 1}}; // x, y, z, w
     const char* gyroUnit = "";
     const char* accelUnit = "";
     int deviceClass = -1;
