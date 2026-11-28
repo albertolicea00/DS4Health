@@ -1,4 +1,5 @@
 #include "pad.h"
+#include "log.h"
 
 #include <algorithm>
 #include <cmath>
@@ -40,8 +41,9 @@ int findUser(const OrbisUserServiceLoginUserIdList& users, int id) {
 }
 
 Pad::Pad() {
-    sceUserServiceInitialize(nullptr);
-    if (scePadInit() < 0) std::fprintf(stderr, "scePadInit returned an error\n");
+    const int userResult = sceUserServiceInitialize(nullptr);
+    const int padResult = scePadInit();
+    ds4Log("pad init: user service=%d pad=%d", userResult, padResult);
 }
 
 Pad::~Pad() { close(); }
@@ -56,6 +58,7 @@ void Pad::stopOutputs() {
 }
 
 void Pad::close() {
+    if (handle >= 0) ds4Log("closing pad handle; slot=%d owned=%d", slot + 1, ownsHandle ? 1 : 0);
     stopOutputs();
     if (handle >= 0 && ownsHandle) {
         if (motion) enablePadMotion(handle, false);
@@ -106,12 +109,15 @@ PadState Pad::read(Uint32 now) {
                     ownsHandle = opening;
                     user = id;
                     slot = i;
+                    ds4Log("selected connected pad for login slot %d; handle=%d owned=%d", slot + 1, handle, ownsHandle ? 1 : 0);
                     infoAt = now;
                     break;
                 }
             } else {
                 slot = findUser(users, user);
             }
+        } else {
+            ds4Log("sceUserServiceGetLoginUserIdList failed");
         }
         preferredSlot = -1;
         scanAt = now + 500;
@@ -125,7 +131,10 @@ PadState Pad::read(Uint32 now) {
 
     OrbisPadData data{};
     if (scePadReadState(handle, &data) != 0 || !data.connected) {
-        if (wasConnected) stopOutputs();
+        if (wasConnected) {
+            ds4Log("pad read failed or pad disconnected; handle=%d", handle);
+            stopOutputs();
+        }
         wasConnected = false;
         return {};
     }

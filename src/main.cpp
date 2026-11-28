@@ -2,6 +2,7 @@
 #include <SDL.h>
 #include <SDL_ttf.h>
 #include "pad.h"
+#include "log.h"
 
 #include <algorithm>
 #include <array>
@@ -512,7 +513,10 @@ int run() {
     constexpr const char* fontPath = "assets/font.ttf";
 #endif
     auto* window = SDL_CreateWindow("DS4Health", position, position, windowWidth, windowHeight, flags);
-    if (!window) return 1;
+    if (!window) {
+        ds4Log("window creation failed: %s", SDL_GetError());
+        return 1;
+    }
 #ifdef DS4_PS4
     auto* surface = SDL_GetWindowSurface(window);
     auto* renderer = surface ? SDL_CreateSoftwareRenderer(surface) : nullptr;
@@ -521,6 +525,7 @@ int run() {
     if (!renderer) renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
 #endif
     int result = 1;
+    if (!renderer) ds4Log("renderer creation failed: %s", SDL_GetError());
     if (renderer) {
         Screen ui(renderer);
         if (ui.load(fontPath) && SDL_RenderSetLogicalSize(renderer, Width, Height) == 0) {
@@ -541,7 +546,10 @@ int run() {
                 unsigned keyboard = 0;
                 SDL_Event event;
                 while (SDL_PollEvent(&event)) {
-                    if (event.type == SDL_QUIT) running = false;
+                    if (event.type == SDL_QUIT) {
+                        ds4Log("SDL_QUIT received");
+                        running = false;
+                    }
                     if (event.type == SDL_KEYDOWN && !event.key.repeat) {
                         switch (event.key.keysym.sym) {
                             case SDLK_ESCAPE: running = false; break;
@@ -555,6 +563,14 @@ int run() {
                 if (!running) break;
                 const Uint32 now = SDL_GetTicks();
                 const auto s = pad.read(now);
+                static bool loggedConnected = false;
+                static int loggedSlot = 0;
+                if (s.connected != loggedConnected || (s.connected && s.slot != loggedSlot)) {
+                    ds4Log("controller %s%s%s", s.connected ? "connected" : "disconnected",
+                           s.connected ? "; slot " : "", s.connected ? std::to_string(s.slot).c_str() : "");
+                    loggedConnected = s.connected;
+                    loggedSlot = s.slot;
+                }
                 if (previousSlot != s.slot) exam = {};
                 unsigned combos = 0;
                 if (s.connected) {
@@ -570,7 +586,10 @@ int run() {
                 const unsigned actions = keyboard | (previousSlot == s.slot ? combos & ~previousActions : 0);
                 previousSlot = s.slot;
                 previousActions = combos;
-                if (actions & Next) pad.next();
+                if (actions & Next) {
+                    ds4Log("next controller slot requested");
+                    pad.next();
+                }
                 if (s.connected) {
                     if (actions & Capture) exam.capture(now, s);
                     if (actions & Clear) exam.range = {};
@@ -578,6 +597,7 @@ int run() {
                         exam.lightIndex = (exam.lightIndex + 1) % static_cast<int>(LightColors.size());
                         exam.led = pad.light(LightColors[exam.lightIndex]);
                         exam.rumble = pad.rumble(now);
+                        ds4Log("output test: light=%d rumble=%d", static_cast<int>(exam.led), static_cast<int>(exam.rumble));
                     }
                     exam.sample(now, s);
                 }
@@ -587,6 +607,7 @@ int run() {
 #ifdef DS4_PS4
                 // OpenOrbis presents the window surface on the next video flip.
                 if (SDL_UpdateWindowSurface(window) < 0) {
+                    ds4Log("SDL_UpdateWindowSurface failed: %s", SDL_GetError());
                     result = 1;
                     break;
                 }
@@ -612,23 +633,28 @@ int run() {
 
 int main(int, char**) {
     SDL_SetMainReady();
+    ds4LogOpen();
+    ds4Log("startup");
 #ifdef DS4_PS4
     constexpr Uint32 systems = SDL_INIT_VIDEO | SDL_INIT_TIMER;
 #else
     constexpr Uint32 systems = SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_GAMECONTROLLER;
 #endif
     if (SDL_Init(systems) < 0) {
-        std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
+        ds4Log("SDL_Init failed: %s", SDL_GetError());
+        ds4LogClose();
         return 1;
     }
     int result = 1;
     if (TTF_Init() == 0) {
         result = run();
-        if (result != 0) std::fprintf(stderr, "DS4Health: %s\n", SDL_GetError());
+        if (result != 0) ds4Log("application returned error: %s", SDL_GetError());
         TTF_Quit();
     } else {
-        std::fprintf(stderr, "TTF_Init: %s\n", TTF_GetError());
+        ds4Log("TTF_Init failed: %s", TTF_GetError());
     }
     SDL_Quit();
+    ds4Log("shutdown; result=%d", result);
+    ds4LogClose();
     return result;
 }

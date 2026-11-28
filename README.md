@@ -98,6 +98,12 @@ make desktop
 
 Use **Space** for the lightbar and rumble test, **C** to capture the stick centers, **R** to clear the sweep, **Tab** to switch controllers, and **Esc** to quit.
 
+### Runtime log
+
+The PS4 build appends startup, shutdown, SDL errors, controller connection/slot changes, and output-test results to `/data/DS4Health.log`. Each entry is flushed immediately so the last events usually remain available after a crash. With the console's FTP server enabled, connect from a computer and download `DS4Health.log` from `/data`. Desktop builds write the same log beside the executable as `ds4health.log`.
+
+The PS4 backend selects controllers associated with signed-in user slots. To diagnose a second controller, sign in the user assigned to that controller, launch DS4Health, then retrieve the log after reproducing the issue. The log records slot numbers and handle ownership, not account names or controller input samples.
+
 ## License
 
 DS4Health is released under the [MIT License](LICENSE). The bundled Lato font is distributed under the [SIL Open Font License 1.1](assets/OFL.txt).
