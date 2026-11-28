@@ -19,6 +19,12 @@ template <class T> auto padAccel(const T& d, int) -> decltype((d.acceleration)) 
 template <class T> auto padAccel(const T& d, long) -> decltype((d.vel)) { return d.vel; }
 template <class T> auto padGyro(const T& d, int) -> decltype((d.angularVelocity)) { return d.angularVelocity; }
 template <class T> auto padGyro(const T& d, long) -> decltype((d.acell)) { return d.acell; }
+template <class T>
+auto padAttitude(const T& d, std::array<float, 4>& out, int) -> decltype((void)d.orientation, bool()) {
+    out = {{d.orientation.x, d.orientation.y, d.orientation.z, d.orientation.w}};
+    return true;
+}
+template <class T> bool padAttitude(const T&, std::array<float, 4>&, long) { return false; }
 
 // Share and PS are not reported by the standard scePadReadState button mask.
 constexpr std::array<std::uint32_t, ButtonCount> padButtons{
@@ -179,10 +185,10 @@ PadState Pad::read(Uint32 now) {
     const auto& a = padAccel(data, 0);
     s.angular = {{g.x, g.y, g.z}};
     s.acceleration = {{a.x, a.y, a.z}};
-    s.attitude = {{data.orientation.x, data.orientation.y, data.orientation.z, data.orientation.w}};
+    const bool hasAttitude = padAttitude(data, s.attitude, 0);
     const float attitudeLength = std::sqrt(s.attitude[0] * s.attitude[0] + s.attitude[1] * s.attitude[1] +
                                            s.attitude[2] * s.attitude[2] + s.attitude[3] * s.attitude[3]);
-    s.attitudeValid = motion && finite(s.attitude) && attitudeLength > 0.5f;
+    s.attitudeValid = motion && hasAttitude && finite(s.attitude) && attitudeLength > 0.5f;
     s.gyro = motion && finite(s.angular);
     // An all-zero acceleration vector can be returned when the port supplies no motion samples.
     s.accel = motion && finite(s.acceleration) && (a.x != 0 || a.y != 0 || a.z != 0);

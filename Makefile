@@ -115,6 +115,9 @@ $(PACKAGE): $(EBOOT) $(STAGE)/sce_sys/param.sfo sce_sys/icon0.png assets/font.tt
 	cp "$(RIGHT_SPRX)" "$(STAGE)/sce_sys/about/right.sprx"
 	cp "$(MODULE_DIR)/libc.prx" "$(MODULE_DIR)/libSceFios2.prx" "$(STAGE)/sce_module/"
 	cd "$(STAGE)" && "$(CREATE_GP4)" -out DS4Health.gp4 --content-id="$(CONTENT_ID)" --files "$(PKG_FILES)"
+	@awk '/<dir targ_name="misc" \/>/ { print; print "\t\t\t<dir targ_name=\"dualshock4\" />"; next } { print }' \
+		"$(STAGE)/DS4Health.gp4" > "$(STAGE)/DS4Health.gp4.tmp"
+	@mv "$(STAGE)/DS4Health.gp4.tmp" "$(STAGE)/DS4Health.gp4"
 	rm -f "$(STAGE)/$(CONTENT_ID).pkg"
 	"$(PKG_TOOL)" pkg_build "$(STAGE)/DS4Health.gp4" "$(STAGE)"
 	@mkdir -p "$(@D)"
