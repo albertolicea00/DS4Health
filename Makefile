@@ -20,7 +20,9 @@ BUILD := build
 STAGE := $(BUILD)/package
 DIST := dist
 EBOOT := $(DIST)/eboot.bin
-SOURCES := src/main.cpp src/pad.cpp src/controller3d.cpp
+SOURCES := src/main.cpp src/pad.cpp src/controller3d.cpp src/ui.cpp src/health.cpp src/sysinfo.cpp \
+	src/report.cpp src/inputlog.cpp src/views.cpp
+HEADERS := $(wildcard src/*.h)
 OBJECTS := $(patsubst src/%.cpp,$(BUILD)/ps4/%.o,$(SOURCES))
 PACKAGE := $(DIST)/$(CONTENT_ID)-v$(VERSION).pkg
 
@@ -47,16 +49,16 @@ PS4_TTF_LIBS ?= -lSDL2_ttf -lfreetype -lpng -lbz2 -lz
 SAMPLE := $(TOOLCHAIN)/samples/SDL2
 RIGHT_SPRX ?= $(SAMPLE)/sce_sys/about/right.sprx
 MODULE_DIR ?= $(SAMPLE)/sce_module
-COMMON_CXXFLAGS := -std=c++17 -O2 -Wall -Wextra
+COMMON_CXXFLAGS := -std=c++17 -O2 -Wall -Wextra -DDS4_VERSION='"$(VERSION)"' -DDS4_TITLE_ID='"$(TITLE_ID)"'
 PS4_CXXFLAGS := $(COMMON_CXXFLAGS) --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -DDS4_PS4 -D_GNU_SOURCE \
 	-isysroot "$(TOOLCHAIN)" -isystem "$(TOOLCHAIN)/include/c++/v1" \
 	-isystem "$(PS4_PORTLIBS)/include" -isystem "$(PS4_PORTLIBS)/include/SDL2" \
 	-isystem "$(TOOLCHAIN)/include" -isystem "$(TOOLCHAIN)/include/SDL2"
 PS4_LIBS := $(PS4_TTF_LIBS) -lSDL2 -lc++ -lSceUserService -lSceVideoOut \
-	-lSceAudioOut -lScePad -lSceSysmodule -lm -lc -lkernel
+	-lSceAudioOut -lScePad -lSceNet -lSceNetCtl -lSceSysmodule -lm -lc -lkernel
 MODEL_FILES := $(wildcard assets/dualshock4/*.obj) assets/dualshock4/info.txt assets/dualshock4/ATTRIBUTION.txt
 PKG_FILES := eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/about/right.sprx \
-	sce_module/libc.prx sce_module/libSceFios2.prx assets/font.ttf assets/OFL.txt $(MODEL_FILES)
+	sce_module/libc.prx sce_module/libSceFios2.prx assets/font.ttf assets/OFL.txt assets/icon.bmp $(MODEL_FILES)
 
 .PHONY: all eboot pkg desktop clean check-ps4 check-pkg check-desktop
 all: $(EBOOT) $(PACKAGE)
@@ -78,7 +80,7 @@ check-pkg: check-ps4
 	@test -f "$(RIGHT_SPRX)" && test -f "$(MODULE_DIR)/libc.prx" && test -f "$(MODULE_DIR)/libSceFios2.prx" || { \
 		printf '%s\n' 'Missing the OpenOrbis sample right.sprx or sce_module files. Set RIGHT_SPRX and MODULE_DIR.' >&2; exit 1; }
 
-$(BUILD)/ps4/%.o: src/%.cpp Makefile | check-ps4
+$(BUILD)/ps4/%.o: src/%.cpp Makefile sce_sys/metadata.mk | check-ps4
 	@mkdir -p "$(@D)"
 	"$(PS4_CXX)" $(PS4_CXXFLAGS) -MMD -MP -c "$<" -o "$@"
 
@@ -106,11 +108,11 @@ $(STAGE)/sce_sys/param.sfo: sce_sys/metadata.mk Makefile | check-pkg
 	"$(PKG_TOOL)" sfo_setentry "$@" TITLE_ID --type Utf8 --maxsize 12 --value "$(TITLE_ID)"
 	"$(PKG_TOOL)" sfo_setentry "$@" VERSION --type Utf8 --maxsize 8 --value "$(VERSION)"
 
-$(PACKAGE): $(EBOOT) $(STAGE)/sce_sys/param.sfo sce_sys/icon0.png assets/font.ttf assets/OFL.txt $(MODEL_FILES) | check-pkg
+$(PACKAGE): $(EBOOT) $(STAGE)/sce_sys/param.sfo sce_sys/icon0.png assets/font.ttf assets/OFL.txt assets/icon.bmp $(MODEL_FILES) | check-pkg
 	@mkdir -p "$(STAGE)/sce_sys/about" "$(STAGE)/sce_module" "$(STAGE)/assets/dualshock4"
 	cp "$(EBOOT)" "$(STAGE)/eboot.bin"
 	cp sce_sys/icon0.png "$(STAGE)/sce_sys/icon0.png"
-	cp assets/font.ttf assets/OFL.txt "$(STAGE)/assets/"
+	cp assets/font.ttf assets/OFL.txt assets/icon.bmp "$(STAGE)/assets/"
 	cp $(MODEL_FILES) "$(STAGE)/assets/dualshock4/"
 	cp "$(RIGHT_SPRX)" "$(STAGE)/sce_sys/about/right.sprx"
 	cp "$(MODULE_DIR)/libc.prx" "$(MODULE_DIR)/libSceFios2.prx" "$(STAGE)/sce_module/"
@@ -128,7 +130,7 @@ check-desktop:
 		printf '%s\n' 'Install desktop SDL2 (2.0.18 or newer), SDL2_ttf, and pkg-config.' >&2; exit 1; }
 
 desktop: $(BUILD)/ds4health
-$(BUILD)/ds4health: $(SOURCES) src/pad.h src/controller3d.h src/log.h Makefile | check-desktop
+$(BUILD)/ds4health: $(SOURCES) $(HEADERS) sce_sys/metadata.mk Makefile | check-desktop
 	@mkdir -p "$(@D)"
 	$(CXX) $(COMMON_CXXFLAGS) $$(pkg-config --cflags sdl2 SDL2_ttf) $(SOURCES) \
 		-o "$@" $$(pkg-config --libs sdl2 SDL2_ttf)

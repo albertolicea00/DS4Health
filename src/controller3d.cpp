@@ -341,7 +341,6 @@ struct Controller3D::Impl {
     }
 
     bool render(const PadState& pad) {
-        updateOrientation(pad);
         if (!ready) return false;
         bool changed = !hasLastInput || pad.connected != lastInput.connected || pad.buttons != lastInput.buttons ||
                        pad.touchWidth != lastInput.touchWidth || pad.touchHeight != lastInput.touchHeight;
@@ -460,6 +459,14 @@ bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory) {
     impl->ready = true;
     ds4Log("3D controller loaded: %d meshes from %s", static_cast<int>(impl->meshes.size()), assetDirectory);
     return true;
+}
+
+void Controller3D::update(const PadState& pad) { impl->updateOrientation(pad); }
+
+void Controller3D::recenter() {
+    impl->orientation = {};
+    impl->hasGravityReference = false;
+    impl->hasAttitudeReference = false;
 }
 
 void Controller3D::draw(SDL_Renderer* renderer, const PadState& pad, int x, int y, int width, int height) {
