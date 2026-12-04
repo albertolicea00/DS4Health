@@ -81,7 +81,7 @@ make desktop
 ./build/ds4health
 ```
 
-Desktop controls are **Space** for lightbar and rumble, **Tab** to switch controllers, and **Esc** to quit.
+Desktop controls are **Left** / **Right** (or clicking a tab) to switch tabs, **Space** for lightbar and rumble, **C** to recenter the 3D view, **R** to restart the test, **Tab** to switch controllers, and **Esc** to quit.
 
 ### Use a USB controller from Windows in WSL 2
 
@@ -133,7 +133,7 @@ Repeat `usbipd attach` after reconnecting the controller or restarting WSL. Blue
 
 ## Runtime logs and FTP
 
-The PS4 build appends log entries to `/data/DS4Health.log`. It records startup and shutdown, SDL errors, controller connection and slot changes, and output test results. Each entry is flushed immediately, which helps preserve the latest events after an unexpected exit. Desktop builds write `ds4health.log` beside the executable.
+The PS4 build appends log entries to `/data/DS4Health.log`. It records startup and shutdown, SDL errors, controller connection and slot changes, output test results, console details read at startup (except the IP address), and report saves. Opening the Report tab writes `/data/DS4Health-report.txt` (desktop: `ds4health-report.txt` in the working directory). Each entry is flushed immediately, which helps preserve the latest events after an unexpected exit. Desktop builds write `ds4health.log` beside the executable.
 
 To retrieve the PS4 log, enable the console's FTP server, connect from a computer using an FTP client, open `/data`, and download `DS4Health.log`. FTP availability and connection details depend on the homebrew environment running on the console.
 
@@ -141,4 +141,4 @@ For a second-controller issue, sign in to the user assigned to that controller, 
 
 ## Assets
 
-Lato is bundled as `assets/font.ttf`. If you replace the font, update its license notice before building the package.
+Share Tech Mono is bundled as `assets/font.ttf`. If you replace the font, update its license notice in `assets/OFL.txt` before building the package. `assets/icon.bmp` is a 220 × 220 copy of `sce_sys/icon0.png` used on the About tab; regenerate it if the icon changes. `src/qr.h` holds the QR code for the project URL; regenerate it if the URL changes.

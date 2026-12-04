@@ -2,16 +2,26 @@
 
 DS4Health is a PlayStation 4 homebrew app designed and supported for testing DualShock 4 controllers. Other controllers, including DualSense, may work partially, but they are not officially supported and the app is not designed or tested for them.
 
-Use the 1080p dashboard to watch DualShock 4 input in real time. The live 3D controller view moves its sticks and touch points, responds to button and trigger presses, and follows the controller's physical orientation when motion sensors are available.
+The 1080p interface has four tabs:
 
-## Controller tests
+- **Live.** A 3D DualShock 4 that follows sticks, triggers, buttons, touch points and the controller's physical orientation, next to a terminal-style log of every input as it happens.
+- **Device test.** Measures stick drift at rest, circularity and reach; trigger range; touchpad coverage; checks off every button as it is pressed; and runs the lightbar and rumble test.
+- **Report.** Controller and console information, an overall verdict, and a table of every check. Opening the tab saves the report to `/data/DS4Health-report.txt` (the IP address is shown on screen but not saved).
+- **About.** Version, project link with a QR code, and credits.
+
+## Controls
 
 | Input | Action |
 | --- | --- |
+| **Options + L1 / R1** | Previous or next tab. |
 | **L1 + R1** | Cycle lightbar colors and pulse rumble for about 230 ms. |
-| **Options + R1** | Select the next connected signed-in user slot. |
+| **Options + Square** | Recenter the 3D controller. |
+| **Options + Triangle** | Select the next connected signed-in user slot. |
+| **Options + Cross** | Restart the test. |
 
-The dashboard lists active controls as you press them. The floating 3D model follows stick, trigger, button, and touchpad input.
+Options works as a modifier, so pressing buttons on their own only counts toward the test. Share and PS cannot be read through the standard PS4 pad API and are shown as not available.
+
+Console details are read where the system allows it and show N/A otherwise. The model row reports PS4 Pro only when the app runs in Pro mode. GoldHEN is detected by its `/data/GoldHEN` folder, and blocked updates by the common `/update/PS4UPDATE.PUP` folder method; DNS-based blocking cannot be detected.
 
 The live controller view uses a DualShock 4 model by larf under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Attribution and source details are included in `assets/dualshock4/ATTRIBUTION.txt` and the installed package.
 
@@ -22,4 +32,4 @@ The live controller view uses a DualShock 4 model by larf under [CC BY 4.0](http
 
 ## License
 
-DS4Health is released under the [MIT License](LICENSE). The bundled Lato font is distributed under the [SIL Open Font License 1.1](assets/OFL.txt).
+DS4Health is released under the [MIT License](LICENSE). The bundled Share Tech Mono font is distributed under the [SIL Open Font License 1.1](assets/OFL.txt).
