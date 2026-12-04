@@ -54,6 +54,7 @@ struct PadState {
     std::uint16_t vendor = 0;
     std::uint16_t product = 0;
     std::uint64_t stamp = 0;
+    int reportRate = 0; // Input reports per second; 0 when the backend cannot count them.
 };
 
 inline bool held(const PadState& s, Button b) { return (s.buttons & (1u << b)) != 0; }
@@ -84,6 +85,9 @@ private:
     Uint32 stopAt = 0;
     Uint32 scanAt = 0;
     Uint32 infoAt = 0;
+    Uint32 rateAt = 0;
+    int rateSamples = 0;
+    int rate = 0;
     PadState info{};
     void close();
 #else

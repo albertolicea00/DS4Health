@@ -75,6 +75,7 @@ void Pad::close() {
     user = -1;
     ownsHandle = motion = wasConnected = lightSet = buzzing = false;
     info = {};
+    rateSamples = rate = 0;
     scanAt = infoAt = SDL_GetTicks();
 }
 
@@ -149,8 +150,21 @@ PadState Pad::read(Uint32 now) {
     if (!wasConnected) {
         motion = enablePadMotion(handle, true) == 0;
         infoAt = now;
+        rateAt = now;
+        rateSamples = rate = 0;
     }
     wasConnected = true;
+
+    // scePadRead drains the buffered reports since the last call; counting them gives the
+    // controller's report rate. The displayed state still comes from scePadReadState.
+    static OrbisPadData buffered[64];
+    const int count = scePadRead(handle, buffered, 64);
+    if (count > 0) rateSamples += count;
+    if (now - rateAt >= 1000) {
+        rate = rateSamples > 0 ? static_cast<int>(rateSamples * 1000LL / (now - rateAt)) : 0;
+        rateSamples = 0;
+        rateAt = now;
+    }
     if (SDL_TICKS_PASSED(now, infoAt)) {
         OrbisPadInformation metadata{};
         info = {};
@@ -194,6 +208,7 @@ PadState Pad::read(Uint32 now) {
     s.accel = motion && finite(s.acceleration) && (a.x != 0 || a.y != 0 || a.z != 0);
     s.gyro = s.gyro && (s.accel || g.x != 0 || g.y != 0 || g.z != 0);
     s.stamp = data.timestamp;
+    s.reportRate = rate;
     return s;
 }
 
