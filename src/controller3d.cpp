@@ -373,12 +373,24 @@ struct Controller3D::Impl {
             }
         }
 
-        if (pad.gyro && seconds > 0.0f) {
-            Vec3 angular = sensorToModel({pad.angular[0], pad.angular[1], pad.angular[2]});
+        auto integrate = [&](const std::array<float, 3>& sample, float duration) {
+            Vec3 angular = sensorToModel({sample[0], sample[1], sample[2]});
             for (float* axis : {&angular.x, &angular.y, &angular.z}) {
                 if (std::abs(*axis) < 0.025f) *axis = 0.0f;
             }
-            orientation = normalizeQuaternion(multiply(orientation, fromAngularVelocity(angular, seconds)));
+            orientation = normalizeQuaternion(multiply(orientation, fromAngularVelocity(angular, duration)));
+        };
+        if (pad.gyro && pad.motionSampleCount > 0) {
+            // Every buffered report, so slow frames do not lose rotation.
+            seconds = 0.0f;
+            for (int i = 0; i < pad.motionSampleCount; ++i) {
+                integrate(pad.motionSamples[i].angular, pad.motionSamples[i].seconds);
+                seconds += pad.motionSamples[i].seconds;
+            }
+        } else if (pad.gyro && seconds > 0.0f) {
+            integrate(pad.angular, seconds);
+        }
+        if (pad.gyro && seconds > 0.0f) {
 
             if (gravityValid && hasGravityReference) {
                 const Quaternion correction = fromTo(rotate(orientation, gravity), gravityReference);

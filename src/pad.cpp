@@ -76,6 +76,7 @@ void Pad::close() {
     ownsHandle = motion = wasConnected = lightSet = buzzing = false;
     info = {};
     rateSamples = rate = 0;
+    sampleStamp = 0;
     scanAt = infoAt = SDL_GetTicks();
 }
 
@@ -152,14 +153,39 @@ PadState Pad::read(Uint32 now) {
         infoAt = now;
         rateAt = now;
         rateSamples = rate = 0;
+        sampleStamp = 0;
+        sampleReadAt = now;
     }
     wasConnected = true;
 
     // scePadRead drains the buffered reports since the last call; counting them gives the
     // controller's report rate. The displayed state still comes from scePadReadState.
-    static OrbisPadData buffered[64];
-    const int count = scePadRead(handle, buffered, 64);
+    static OrbisPadData buffered[MaxMotionSamples];
+    const int count = scePadRead(handle, buffered, MaxMotionSamples);
     if (count > 0) rateSamples += count;
+    std::array<MotionSample, MaxMotionSamples> samples{};
+    int sampleCount = 0;
+    float sampleSeconds = 0;
+    for (int i = 0; motion && i < count; ++i) {
+        const auto& report = buffered[i];
+        const auto& gyro = padGyro(report, 0);
+        const std::array<float, 3> angular{{gyro.x, gyro.y, gyro.z}};
+        if (!report.connected || !finite(angular)) continue;
+        // Report timestamps are in microseconds.
+        float seconds = 0;
+        if (sampleStamp && report.timestamp > sampleStamp)
+            seconds = std::min(0.05f, static_cast<float>(report.timestamp - sampleStamp) * 1e-6f);
+        sampleStamp = report.timestamp;
+        samples[sampleCount++] = {angular, seconds};
+        sampleSeconds += seconds;
+    }
+    // If the timestamps disagree with the real time between reads by more than 2x, spread
+    // the real time evenly over the reports instead.
+    const float elapsed = std::min(0.5f, (now - sampleReadAt) / 1000.0f);
+    sampleReadAt = now;
+    if (sampleCount > 0 && elapsed > 0 && (sampleSeconds < elapsed * 0.5f || sampleSeconds > elapsed * 2.0f)) {
+        for (int i = 0; i < sampleCount; ++i) samples[i].seconds = elapsed / sampleCount;
+    }
     if (now - rateAt >= 1000) {
         rate = rateSamples > 0 ? static_cast<int>(rateSamples * 1000LL / (now - rateAt)) : 0;
         rateSamples = 0;
@@ -209,6 +235,10 @@ PadState Pad::read(Uint32 now) {
     s.gyro = s.gyro && (s.accel || g.x != 0 || g.y != 0 || g.z != 0);
     s.stamp = data.timestamp;
     s.reportRate = rate;
+    if (s.gyro) {
+        s.motionSamples = samples;
+        s.motionSampleCount = sampleCount;
+    }
     return s;
 }
 
