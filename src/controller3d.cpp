@@ -167,7 +167,15 @@ bool buttonPressed(const PadState& pad, const std::string& name) {
     return false;
 }
 
-Vec3 transformed(const Mesh& mesh, Vec3 p, const PadState& pad, Quaternion orientation) {
+// Per-part pose for one frame: computed once per mesh instead of once per vertex.
+struct PartPose {
+    enum Kind { Rigid, Stick, Trigger } kind = Rigid;
+    float cosA = 1, sinA = 0, cosB = 1, sinB = 0;
+    Vec3 offset{};  // Applied after the local rotation, together with the mesh position.
+};
+
+PartPose poseFor(const Mesh& mesh, const PadState& pad) {
+    PartPose pose;
     const bool leftStick = mesh.name == "left_stick.obj" || mesh.name == "left_cap.obj" || mesh.name == "left_ring.obj";
     const bool rightStick = mesh.name == "right_stick.obj" || mesh.name == "right_cap.obj" || mesh.name == "right_ring.obj";
     if (leftStick || rightStick) {
@@ -176,19 +184,19 @@ Vec3 transformed(const Mesh& mesh, Vec3 p, const PadState& pad, Quaternion orien
         const float ny = std::clamp((pad.sticks[i].y - 128) / 127.0f, -1.0f, 1.0f);
         const float ax = ny * mesh.stickMax;
         const float az = -nx * mesh.stickMax;
-        const float y = p.y * std::cos(ax) - p.z * std::sin(ax);
-        const float z = p.y * std::sin(ax) + p.z * std::cos(ax);
-        const float xRotated = p.x * std::cos(az) - y * std::sin(az);
-        p.y = p.x * std::sin(az) + y * std::cos(az);
-        p.x = xRotated;
-        p.z = z;
+        pose.kind = PartPose::Stick;
+        pose.cosA = std::cos(ax);
+        pose.sinA = std::sin(ax);
+        pose.cosB = std::cos(az);
+        pose.sinB = std::sin(az);
     } else if (mesh.name == "left_trigger.obj" || mesh.name == "right_trigger.obj") {
         const int i = mesh.name == "left_trigger.obj" ? 0 : 1;
         const float pull = pad.connected ? pad.triggers[i] / 255.0f : 0.0f;
         const float a = pull * mesh.triggerMax;
-        const float y = p.y * std::cos(a) - p.z * std::sin(a);
-        p.z = p.y * std::sin(a) + p.z * std::cos(a);
-        p.y = y;
+        pose.kind = PartPose::Trigger;
+        pose.cosA = std::cos(a);
+        pose.sinA = std::sin(a);
+        pose.offset.y += pull * 0.008f;
     } else if (mesh.name == "touch_point1.obj" || mesh.name == "touch_point2.obj") {
         const int i = mesh.name == "touch_point1.obj" ? 0 : 1;
         if (pad.fingers[i].active) {
@@ -200,14 +208,29 @@ Vec3 transformed(const Mesh& mesh, Vec3 p, const PadState& pad, Quaternion orien
                 ny /= static_cast<float>(pad.touchHeight - 1);
             }
 #endif
-            p.x += (std::clamp(nx, 0.0f, 1.0f) - 0.5f) * 0.59f;
-            p.z -= (std::clamp(ny, 0.0f, 1.0f) - 0.5f) * 0.24f;
+            pose.offset.x += (std::clamp(nx, 0.0f, 1.0f) - 0.5f) * 0.59f;
+            pose.offset.z -= (std::clamp(ny, 0.0f, 1.0f) - 0.5f) * 0.24f;
         }
     }
-    if (buttonPressed(pad, mesh.name)) p.y -= 0.012f;
-    if (mesh.name == "left_trigger.obj" && pad.connected) p.y += pad.triggers[0] / 255.0f * 0.008f;
-    if (mesh.name == "right_trigger.obj" && pad.connected) p.y += pad.triggers[1] / 255.0f * 0.008f;
-    return rotate(orientation, p + mesh.position);
+    if (buttonPressed(pad, mesh.name)) pose.offset.y -= 0.012f;
+    pose.offset = pose.offset + mesh.position;
+    return pose;
+}
+
+Vec3 transformed(const PartPose& pose, Vec3 p, Quaternion orientation) {
+    if (pose.kind == PartPose::Stick) {
+        const float y = p.y * pose.cosA - p.z * pose.sinA;
+        const float z = p.y * pose.sinA + p.z * pose.cosA;
+        const float xRotated = p.x * pose.cosB - y * pose.sinB;
+        p.y = p.x * pose.sinB + y * pose.cosB;
+        p.x = xRotated;
+        p.z = z;
+    } else if (pose.kind == PartPose::Trigger) {
+        const float y = p.y * pose.cosA - p.z * pose.sinA;
+        p.z = p.y * pose.sinA + p.z * pose.cosA;
+        p.y = y;
+    }
+    return rotate(orientation, p + pose.offset);
 }
 
 void drawTriangle(std::vector<Uint32>& pixels, std::vector<float>& depth,
@@ -219,19 +242,45 @@ void drawTriangle(std::vector<Uint32>& pixels, std::vector<float>& depth,
     const int maxX = std::min(ImageWidth - 1, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))));
     const int minY = std::max(0, static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))));
     const int maxY = std::min(ImageHeight - 1, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
+    if (minX > maxX || minY > maxY) return;
     const Uint8 r = static_cast<Uint8>(std::min(255.0f, color[0] * intensity));
     const Uint8 g = static_cast<Uint8>(std::min(255.0f, color[1] * intensity));
     const Uint8 blue = static_cast<Uint8>(std::min(255.0f, color[2] * intensity));
     const Uint32 pixel = pack(format, r, g, blue);
+    const float inverse = 1.0f / area;
+    // Barycentric weights are linear in x along a row: w(px) = base + step * px.
+    const float stepA = (b.y - c.y) * inverse;
+    const float stepB = (c.y - a.y) * inverse;
+    const float stepZ = stepA * (a.depth - c.depth) + stepB * (b.depth - c.depth);
     for (int y = minY; y <= maxY; ++y) {
-        for (int x = minX; x <= maxX; ++x) {
-            const float px = x + 0.5f, py = y + 0.5f;
-            const float wa = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) / area;
-            const float wb = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / area;
-            const float wc = 1.0f - wa - wb;
-            if (wa < 0 || wb < 0 || wc < 0) continue;
-            const float z = wa * a.depth + wb * b.depth + wc * c.depth;
-            const auto index = static_cast<std::size_t>(y) * ImageWidth + x;
+        const float py = y + 0.5f;
+        const float baseA = (b.x * (c.y - py) - (b.y - py) * c.x) * inverse;
+        const float baseB = (c.x * (a.y - py) - (c.y - py) * a.x) * inverse;
+        // Intersect the three half-lines w >= 0 to get this row's span. The span is padded by
+        // one pixel on each side, and the per-pixel test below still decides the edges.
+        float lo = minX + 0.5f, hi = maxX + 0.5f;
+        auto clip = [&](float base, float step) {
+            if (std::abs(step) < 1e-12f) {
+                if (base < 0) hi = lo - 1;
+                return;
+            }
+            const float root = -base / step;
+            if (step > 0) lo = std::max(lo, root);
+            else hi = std::min(hi, root);
+        };
+        clip(baseA, stepA);
+        clip(baseB, stepB);
+        clip(1.0f - baseA - baseB, -stepA - stepB);
+        if (hi < lo) continue;
+        const int x0 = std::max(minX, static_cast<int>(std::floor(lo - 0.5f)) - 1);
+        const int x1 = std::min(maxX, static_cast<int>(std::ceil(hi - 0.5f)) + 1);
+        const float px = x0 + 0.5f;
+        float wa = baseA + stepA * px;
+        float wb = baseB + stepB * px;
+        float z = c.depth + wa * (a.depth - c.depth) + wb * (b.depth - c.depth);
+        auto index = static_cast<std::size_t>(y) * ImageWidth + x0;
+        for (int x = x0; x <= x1; ++x, wa += stepA, wb += stepB, z += stepZ, ++index) {
+            if (wa < 0 || wb < 0 || 1.0f - wa - wb < 0) continue;
             if (z <= depth[index]) continue;
             depth[index] = z;
             pixels[index] = pixel;
@@ -246,6 +295,9 @@ struct Controller3D::Impl {
     std::vector<Mesh> meshes;
     std::vector<Uint32> pixels;
     std::vector<float> depth;
+    std::vector<Vec3> world;
+    std::vector<ScreenPoint> projected;
+    SDL_Color background{0, 0, 0, 0};
     std::string assetDirectory;
     bool ready = false;
     bool hasLastInput = false;
@@ -349,16 +401,16 @@ struct Controller3D::Impl {
                       pad.triggers[i] != lastInput.triggers[i] || pad.fingers[i].active != lastInput.fingers[i].active ||
                       pad.fingers[i].x != lastInput.fingers[i].x || pad.fingers[i].y != lastInput.fingers[i].y;
         }
-        changed = changed || std::abs(orientation.w - lastRenderedOrientation.w) > 1e-5f ||
-                  std::abs(orientation.x - lastRenderedOrientation.x) > 1e-5f ||
-                  std::abs(orientation.y - lastRenderedOrientation.y) > 1e-5f ||
-                  std::abs(orientation.z - lastRenderedOrientation.z) > 1e-5f;
+        changed = changed || std::abs(orientation.w - lastRenderedOrientation.w) > 2e-4f ||
+                  std::abs(orientation.x - lastRenderedOrientation.x) > 2e-4f ||
+                  std::abs(orientation.y - lastRenderedOrientation.y) > 2e-4f ||
+                  std::abs(orientation.z - lastRenderedOrientation.z) > 2e-4f;
         if (!changed) return true;
         lastInput = pad;
         lastRenderedOrientation = orientation;
         hasLastInput = true;
-        const Uint32 transparent = pack(format, 0, 0, 0, 0);
-        std::fill(pixels.begin(), pixels.end(), transparent);
+        const Uint32 clear = pack(format, background.r, background.g, background.b, background.a);
+        std::fill(pixels.begin(), pixels.end(), clear);
         std::fill(depth.begin(), depth.end(), -1.0e9f);
 
         const Vec3 cameraDirection = normalized({0.0f, 0.94f, 0.34f});
@@ -378,21 +430,23 @@ struct Controller3D::Impl {
             if (pressed) {
                 for (auto& c : color) c = static_cast<Uint8>(std::min(255, c + 60));
             }
+            // Transform and project each vertex once, then rasterize the triangles.
+            const PartPose pose = poseFor(mesh, pad);
+            world.resize(mesh.vertices.size());
+            projected.resize(mesh.vertices.size());
+            for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
+                const Vec3 p = transformed(pose, mesh.vertices[i], orientation);
+                const float z = dot(p, cameraDirection);
+                const float s = focal / std::max(0.5f, cameraDistance - z);
+                world[i] = p;
+                projected[i] = {ImageWidth * 0.5f + p.x * s, ImageHeight * 0.5f - dot(p, screenUp) * s, z};
+            }
             for (const auto& triangle : mesh.triangles) {
-                const Vec3 p0 = transformed(mesh, mesh.vertices[triangle[0]], pad, orientation);
-                const Vec3 p1 = transformed(mesh, mesh.vertices[triangle[1]], pad, orientation);
-                const Vec3 p2 = transformed(mesh, mesh.vertices[triangle[2]], pad, orientation);
-                const Vec3 normal = normalized(cross(p1 - p0, p2 - p0));
+                const Vec3& p0 = world[triangle[0]];
+                const Vec3 normal = normalized(cross(world[triangle[1]] - p0, world[triangle[2]] - p0));
                 const float illumination = 0.35f + 0.65f * std::abs(dot(normal, light));
-                auto project = [&](Vec3 p) {
-                    const float z = dot(p, cameraDirection);
-                    const float d = std::max(0.5f, cameraDistance - z);
-                    const float s = focal / d;
-                    return ScreenPoint{ImageWidth * 0.5f + p.x * s,
-                                       ImageHeight * 0.5f - dot(p, screenUp) * s,
-                                       z};
-                };
-                drawTriangle(pixels, depth, format, project(p0), project(p1), project(p2), color, illumination);
+                drawTriangle(pixels, depth, format, projected[triangle[0]], projected[triangle[1]],
+                             projected[triangle[2]], color, illumination);
             }
         }
         return SDL_UpdateTexture(texture, nullptr, pixels.data(), ImageWidth * static_cast<int>(sizeof(Uint32))) == 0;
@@ -402,7 +456,8 @@ struct Controller3D::Impl {
 Controller3D::Controller3D() : impl(new Impl) {}
 Controller3D::~Controller3D() = default;
 
-bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory) {
+bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory, SDL_Color background) {
+    impl->background = background;
     impl->assetDirectory = assetDirectory;
     impl->format = SDL_AllocFormat(SDL_PIXELFORMAT_ARGB8888);
     impl->texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
@@ -411,7 +466,7 @@ bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory) {
         ds4Log("3D controller texture setup failed: %s", SDL_GetError());
         return false;
     }
-    SDL_SetTextureBlendMode(impl->texture, SDL_BLENDMODE_BLEND);
+    SDL_SetTextureBlendMode(impl->texture, background.a == 255 ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
     constexpr const char* files[] = {
         "top_shell.obj", "bottom_shell.obj", "extra.obj", "left_trigger.obj", "right_trigger.obj",
         "left_stick.obj", "right_stick.obj", "left_ring.obj", "right_ring.obj", "a_button.obj",

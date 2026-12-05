@@ -85,7 +85,7 @@ int run() {
         Screen ui(renderer);
         if (ui.load(fontPath) && SDL_RenderSetLogicalSize(renderer, CanvasWidth, CanvasHeight) == 0) {
             Controller3D model;
-            if (!model.load(renderer, modelPath)) ds4Log("3D controller view unavailable; check packaged model files");
+            if (!model.load(renderer, modelPath, theme::Background)) ds4Log("3D controller view unavailable; check packaged model files");
             SDL_Texture* icon = nullptr;
             if (SDL_Surface* bitmap = SDL_LoadBMP(iconPath)) {
                 icon = SDL_CreateTextureFromSurface(renderer, bitmap);

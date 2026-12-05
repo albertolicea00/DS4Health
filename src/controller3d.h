@@ -12,7 +12,9 @@ public:
     Controller3D(const Controller3D&) = delete;
     Controller3D& operator=(const Controller3D&) = delete;
 
-    bool load(SDL_Renderer* renderer, const char* assetDirectory);
+    // An opaque background lets the scaled copy skip per-pixel blending; the model must then
+    // be drawn over a plain area of that color.
+    bool load(SDL_Renderer* renderer, const char* assetDirectory, SDL_Color background = {0, 0, 0, 0});
     // Call every frame, even when the model is not drawn, so gyro integration stays continuous.
     void update(const PadState& pad);
     // Makes the current physical orientation the new neutral pose.
