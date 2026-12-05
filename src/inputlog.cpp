@@ -1,5 +1,7 @@
 #include "inputlog.h"
 
+#include "log.h"
+
 #include "health.h"
 #include "ui.h"
 
@@ -37,6 +39,7 @@ std::string formatClock(Uint32 ms) {
 
 void InputLog::push(Uint32 now, const std::string& key, const std::string& value, SDL_Color keyColor, SDL_Color valueColor) {
     lines_.push_back({now, key, value, keyColor, valueColor});
+    ds4Log("input: %s %s", key.c_str(), value.c_str());
     while (lines_.size() > MaxLines) lines_.pop_front();
 }
 

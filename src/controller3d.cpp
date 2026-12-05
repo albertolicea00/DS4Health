@@ -317,6 +317,13 @@ struct Controller3D::Impl {
     }
 
     void updateOrientation(const PadState& pad) {
+        ds4LogChanged("3d orientation source", "%s",
+                      !pad.connected ? "none (disconnected)"
+                      : pad.attitudeValid ? "attitude quaternion"
+                      : pad.gyro && pad.reportRate > 0 ? "gyro, buffered reports"
+                      : pad.gyro ? "gyro, one sample per frame"
+                      : pad.accel ? "gravity only"
+                                  : "none (no motion data)");
         const Uint64 now = SDL_GetPerformanceCounter();
         if (!pad.connected) {
             if (wasConnected) {

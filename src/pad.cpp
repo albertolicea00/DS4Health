@@ -59,17 +59,27 @@ void Pad::stopOutputs() {
     if (handle < 0) return;
     if (buzzing) {
         const OrbisPadVibeParam stop{};
-        if (scePadSetVibration(handle, &stop) == 0) buzzing = false;
+        const int r = scePadSetVibration(handle, &stop);
+        ds4Log("pad: stop vibration -> 0x%08x", static_cast<unsigned>(r));
+        if (r == 0) buzzing = false;
     }
-    if (lightSet && scePadResetLightBar(handle) == 0) lightSet = false;
+    if (lightSet) {
+        const int r = scePadResetLightBar(handle);
+        ds4Log("pad: reset lightbar -> 0x%08x", static_cast<unsigned>(r));
+        if (r == 0) lightSet = false;
+    }
 }
 
 void Pad::close() {
     if (handle >= 0) ds4Log("closing pad handle; slot=%d owned=%d", slot + 1, ownsHandle ? 1 : 0);
     stopOutputs();
     if (handle >= 0 && ownsHandle) {
-        if (motion) enablePadMotion(handle, false);
-        scePadClose(handle);
+        if (motion) {
+            const int r = enablePadMotion(handle, false);
+            ds4Log("pad: disable motion -> 0x%08x", static_cast<unsigned>(r));
+        }
+        const int r = scePadClose(handle);
+        ds4Log("pad: scePadClose(%d) -> 0x%08x", handle, static_cast<unsigned>(r));
     }
     handle = -1;
     user = -1;
@@ -88,10 +98,17 @@ void Pad::next() {
 PadState Pad::read(Uint32 now) {
     if (SDL_TICKS_PASSED(now, scanAt)) {
         OrbisUserServiceLoginUserIdList users{};
-        if (sceUserServiceGetLoginUserIdList(&users) == 0) {
-            if (handle >= 0 && findUser(users, user) < 0) close();
+        const int listResult = sceUserServiceGetLoginUserIdList(&users);
+        ds4LogChanged("pad users", "list -> 0x%08x; ids %d %d %d %d", static_cast<unsigned>(listResult),
+                      users.userId[0], users.userId[1], users.userId[2], users.userId[3]);
+        if (listResult == 0) {
+            if (handle >= 0 && findUser(users, user) < 0) {
+                ds4Log("pad: user %d signed out; closing its pad", user);
+                close();
+            }
             int initial = ORBIS_USER_SERVICE_USER_ID_INVALID;
-            sceUserServiceGetInitialUser(&initial);
+            const int initialResult = sceUserServiceGetInitialUser(&initial);
+            ds4LogChanged("pad initial user", "-> 0x%08x; id %d", static_cast<unsigned>(initialResult), initial);
             const int initialSlot = initial == ORBIS_USER_SERVICE_USER_ID_INVALID ? -1 : findUser(users, initial);
             const int first = preferredSlot >= 0 ? preferredSlot : std::max(initialSlot, 0);
             if (handle < 0 || preferredSlot >= 0 || !wasConnected) {
@@ -104,13 +121,28 @@ PadState Pad::read(Uint32 now) {
                         if (wasConnected) break;
                         continue;
                     }
-                    int candidate = scePadGetHandle(id, ORBIS_PAD_PORT_TYPE_STANDARD, 0);
+                    const int existing = scePadGetHandle(id, ORBIS_PAD_PORT_TYPE_STANDARD, 0);
+                    int candidate = existing;
                     const bool opening = candidate < 0;
                     if (opening) candidate = scePadOpen(id, ORBIS_PAD_PORT_TYPE_STANDARD, 0, nullptr);
-                    if (candidate < 0) continue;
+                    char key[32];
+                    std::snprintf(key, sizeof(key), "pad slot %d", i + 1);
+                    if (candidate < 0) {
+                        ds4LogChanged(key, "user %d getHandle 0x%08x, open 0x%08x", id, static_cast<unsigned>(existing),
+                                      static_cast<unsigned>(candidate));
+                        continue;
+                    }
                     OrbisPadData probe{};
-                    if (scePadReadState(candidate, &probe) != 0 || !probe.connected) {
-                        if (opening) scePadClose(candidate);
+                    const int probeResult = scePadReadState(candidate, &probe);
+                    ds4LogChanged(key, "user %d handle %d (%s), probe 0x%08x connected=%d", id, candidate,
+                                  opening ? "opened" : "existing", static_cast<unsigned>(probeResult),
+                                  probe.connected ? 1 : 0);
+                    if (probeResult != 0 || !probe.connected) {
+                        if (opening) {
+                            const int closeResult = scePadClose(candidate);
+                            ds4LogChanged(key, "user %d probe handle %d closed -> 0x%08x", id, candidate,
+                                          static_cast<unsigned>(closeResult));
+                        }
                         continue;
                     }
                     close();
@@ -125,8 +157,6 @@ PadState Pad::read(Uint32 now) {
             } else {
                 slot = findUser(users, user);
             }
-        } else {
-            ds4Log("sceUserServiceGetLoginUserIdList failed");
         }
         preferredSlot = -1;
         scanAt = now + 500;
@@ -135,11 +165,16 @@ PadState Pad::read(Uint32 now) {
 
     if (buzzing && SDL_TICKS_PASSED(now, stopAt)) {
         const OrbisPadVibeParam stop{};
-        if (scePadSetVibration(handle, &stop) == 0) buzzing = false;
+        const int r = scePadSetVibration(handle, &stop);
+        ds4Log("pad: vibration pulse end -> 0x%08x", static_cast<unsigned>(r));
+        if (r == 0) buzzing = false;
     }
 
     OrbisPadData data{};
-    if (scePadReadState(handle, &data) != 0 || !data.connected) {
+    const int stateResult = scePadReadState(handle, &data);
+    ds4LogChanged("pad state", "scePadReadState -> 0x%08x connected=%d", static_cast<unsigned>(stateResult),
+                  data.connected ? 1 : 0);
+    if (stateResult != 0 || !data.connected) {
         if (wasConnected) {
             ds4Log("pad read failed or pad disconnected; handle=%d", handle);
             stopOutputs();
@@ -149,7 +184,9 @@ PadState Pad::read(Uint32 now) {
     }
 
     if (!wasConnected) {
-        motion = enablePadMotion(handle, true) == 0;
+        const int motionResult = enablePadMotion(handle, true);
+        ds4Log("pad: enable motion -> 0x%08x", static_cast<unsigned>(motionResult));
+        motion = motionResult == 0;
         infoAt = now;
         rateAt = now;
         rateSamples = rate = 0;
@@ -167,6 +204,19 @@ PadState Pad::read(Uint32 now) {
         // Logged once: tells whether buffered reads (report rate, gyro samples) work on this console.
         ds4Log("scePadRead returned %d (0x%08x)", count, static_cast<unsigned>(count));
         loggedReadResult = true;
+    }
+    ++readCalls;
+    if (count < 0) {
+        ++readErrors;
+        lastReadError = count;
+    } else {
+        readReports += count;
+    }
+    if (now - statsAt >= 5000) {
+        ds4Log("pad stats: %d buffered reads, %d reports, %d errors (last 0x%08x), rate %d Hz", readCalls,
+               readReports, readErrors, static_cast<unsigned>(lastReadError), rate);
+        readCalls = readReports = readErrors = 0;
+        statsAt = now;
     }
     if (count > 0) rateSamples += count;
     std::array<MotionSample, MaxMotionSamples> samples{};
@@ -200,7 +250,11 @@ PadState Pad::read(Uint32 now) {
     if (SDL_TICKS_PASSED(now, infoAt)) {
         OrbisPadInformation metadata{};
         info = {};
-        if (scePadGetControllerInformation(handle, &metadata) == 0) {
+        const int infoResult = scePadGetControllerInformation(handle, &metadata);
+        ds4LogChanged("pad info", "-> 0x%08x class %d connection %d touch %dx%d", static_cast<unsigned>(infoResult),
+                      static_cast<int>(metadata.deviceClass), static_cast<int>(metadata.connectionType),
+                      static_cast<int>(metadata.touchResolutionX), static_cast<int>(metadata.touchResolutionY));
+        if (infoResult == 0) {
             info.deviceClass = metadata.deviceClass;
             info.portType = metadata.connectionType;
             info.touchWidth = metadata.touchResolutionX;
@@ -241,6 +295,8 @@ PadState Pad::read(Uint32 now) {
     s.gyro = s.gyro && (s.accel || g.x != 0 || g.y != 0 || g.z != 0);
     s.stamp = data.timestamp;
     s.reportRate = rate;
+    ds4LogChanged("pad motion", "enabled=%d gyro=%d accel=%d attitude=%d (field %s)", motion ? 1 : 0,
+                  s.gyro ? 1 : 0, s.accel ? 1 : 0, s.attitudeValid ? 1 : 0, hasAttitude ? "present" : "absent");
     if (s.gyro) {
         s.motionSamples = samples;
         s.motionSampleCount = sampleCount;
@@ -251,7 +307,9 @@ PadState Pad::read(Uint32 now) {
 Output Pad::light(SDL_Color color) {
     if (handle < 0 || !wasConnected) return Output::Unavailable;
     OrbisPadColor value{color.r, color.g, color.b, 0};
-    if (scePadSetLightBar(handle, &value) != 0) return Output::Failed;
+    const int r = scePadSetLightBar(handle, &value);
+    ds4Log("pad: set lightbar %d,%d,%d -> 0x%08x", color.r, color.g, color.b, static_cast<unsigned>(r));
+    if (r != 0) return Output::Failed;
     lightSet = true;
     return Output::Accepted;
 }
@@ -259,7 +317,9 @@ Output Pad::light(SDL_Color color) {
 Output Pad::rumble(Uint32 now) {
     if (handle < 0 || !wasConnected) return Output::Unavailable;
     const OrbisPadVibeParam value{140, 165};
-    if (scePadSetVibration(handle, &value) != 0) return Output::Failed;
+    const int r = scePadSetVibration(handle, &value);
+    ds4Log("pad: start vibration -> 0x%08x", static_cast<unsigned>(r));
+    if (r != 0) return Output::Failed;
     buzzing = true;
     stopAt = now + 230;
     return Output::Accepted;

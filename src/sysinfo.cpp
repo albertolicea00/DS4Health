@@ -15,6 +15,9 @@
 #include <orbis/NetCtl.h>
 #include <orbis/UserService.h>
 #include <orbis/libkernel.h>
+
+// Not declared by the OpenOrbis headers; 0 disconnected, 1 connecting, 2 IP obtaining, 3 IP obtained.
+extern "C" int ds4NetCtlGetState(int* state) __asm__("sceNetCtlGetState");
 #endif
 
 #ifndef DS4_VERSION
@@ -38,7 +41,16 @@ InfoRow na(const char* label, const char* value = "N/A") { return {label, value,
 
 InfoRow storage(const char* path) {
     struct statvfs s {};
-    if (statvfs(path, &s) != 0 || s.f_blocks == 0) return na("Storage");
+    errno = 0;
+    const int r = statvfs(path, &s);
+    const int error = errno;
+    char key[48];
+    std::snprintf(key, sizeof(key), "sysinfo statvfs %s", path);
+    ds4LogChanged(key, "-> %d errno %d (%s); blocks %llu frsize %lu bsize %lu avail %llu", r, error,
+                  r == 0 ? "ok" : std::strerror(error), static_cast<unsigned long long>(s.f_blocks),
+                  static_cast<unsigned long>(s.f_frsize), static_cast<unsigned long>(s.f_bsize),
+                  static_cast<unsigned long long>(s.f_bavail));
+    if (r != 0 || s.f_blocks == 0) return na("Storage");
     const double unit = s.f_frsize ? static_cast<double>(s.f_frsize) : static_cast<double>(s.f_bsize);
     const double gb = 1024.0 * 1024.0 * 1024.0;
     return {"Storage", format("%.0f / %.0f GB free", s.f_bavail * unit / gb, s.f_blocks * unit / gb), theme::White};
@@ -68,7 +80,11 @@ SystemInfo::SystemInfo() {
 
 SystemInfo::~SystemInfo() {
 #ifdef DS4_PS4
-    if (netReady_) sceNetCtlTerm();
+    if (netReady_) {
+        ds4Log("sysinfo: sceNetCtlTerm");
+        sceNetCtlTerm();
+        ds4Log("sysinfo: sceNetCtlTerm done");
+    }
 #endif
 }
 
@@ -79,6 +95,20 @@ void SystemInfo::refresh(Uint32 now) {
 }
 
 void SystemInfo::collect() {
+    const std::vector<InfoRow> previous = rows_;
+    collectRows();
+    // Log every value that changed since the last refresh (the IP only as present or absent).
+    for (const auto& row : rows_) {
+        bool changed = true;
+        for (const auto& old : previous) {
+            if (old.label == row.label) changed = old.value != row.value;
+        }
+        if (!changed || previous.empty()) continue;
+        ds4Log("console info changed: %s = %s", row.label.c_str(), row.privateValue ? "(private)" : row.value.c_str());
+    }
+}
+
+void SystemInfo::collectRows() {
     rows_.clear();
 #ifdef DS4_PS4
     // sceKernelIsNeoMode reports whether this app runs in Pro mode; a Pro running the app in
@@ -87,19 +117,33 @@ void SystemInfo::collect() {
 
     OrbisKernelSwVersion version{};
     version.Size = sizeof(version);
-    if (sceKernelGetSystemSwVersion(&version) == 0 && version.Version)
+    const int versionResult = sceKernelGetSystemSwVersion(&version);
+    ds4LogChanged("sysinfo sw version", "-> 0x%08x version 0x%08x neo %d", static_cast<unsigned>(versionResult),
+                  static_cast<unsigned>(version.Version), sceKernelIsNeoMode());
+    if (versionResult == 0 && version.Version)
         rows_.push_back({"System software", format("%x.%02x", (version.Version >> 24) & 0xFF, (version.Version >> 16) & 0xFF), theme::White});
     else
         rows_.push_back(na("System software"));
 
     struct stat st {};
-    if (stat("/data/GoldHEN", &st) == 0 && S_ISDIR(st.st_mode))
+    errno = 0;
+    const int goldhen = stat("/data/GoldHEN", &st);
+    ds4LogChanged("sysinfo stat /data/GoldHEN", "-> %d errno %d mode 0%o", goldhen, goldhen ? errno : 0,
+                  goldhen ? 0u : static_cast<unsigned>(st.st_mode));
+    if (goldhen == 0 && S_ISDIR(st.st_mode))
         rows_.push_back({"GoldHEN", "Detected", theme::Mint});
     else
         rows_.push_back({"GoldHEN", "Not detected", theme::Muted});
 
     // The common way to block updates is a folder where the update file would be downloaded.
-    if (stat("/update/PS4UPDATE.PUP", &st) == 0) {
+    errno = 0;
+    const int update = stat("/update/PS4UPDATE.PUP", &st);
+    const int updateErrno = errno;
+    ds4LogChanged("sysinfo stat /update/PS4UPDATE.PUP", "-> %d errno %d (%s) mode 0%o", update,
+                  update ? updateErrno : 0, update ? std::strerror(updateErrno) : "ok",
+                  update ? 0u : static_cast<unsigned>(st.st_mode));
+    errno = updateErrno;
+    if (update == 0) {
         rows_.push_back(S_ISDIR(st.st_mode) ? InfoRow{"System updates", "Blocked", theme::Mint}
                                             : InfoRow{"System updates", "Update pending", theme::Amber});
     } else if (errno == ENOENT) {
@@ -110,10 +154,16 @@ void SystemInfo::collect() {
 
     OrbisNetCtlInfo info{};
     std::string ip;
-    if (netReady_ && sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_IP_ADDRESS, &info) == 0) {
+    int netState = -1;
+    const int stateResult = netReady_ ? ds4NetCtlGetState(&netState) : -1;
+    const int ipResult = netReady_ ? sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_IP_ADDRESS, &info) : -1;
+    if (netReady_ && ipResult == 0) {
         info.ip_address[sizeof(info.ip_address) - 1] = 0;
         ip = info.ip_address;
     }
+    ds4LogChanged("sysinfo net", "ready %d; getState -> 0x%08x state %d; getInfo(ip) -> 0x%08x ip %s",
+                  netReady_ ? 1 : 0, static_cast<unsigned>(stateResult), netState, static_cast<unsigned>(ipResult),
+                  ip.empty() || ip == "0.0.0.0" ? "none" : "present");
     if (!ip.empty() && ip != "0.0.0.0") {
         OrbisNetCtlInfo device{};
         const bool known = sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_DEVICE, &device) == 0;
@@ -131,7 +181,9 @@ void SystemInfo::collect() {
     rows_.push_back(video());
 
     OrbisUserServiceLoginUserIdList users{};
-    if (sceUserServiceGetLoginUserIdList(&users) == 0) {
+    const int usersResult = sceUserServiceGetLoginUserIdList(&users);
+    ds4LogChanged("sysinfo users", "-> 0x%08x", static_cast<unsigned>(usersResult));
+    if (usersResult == 0) {
         int count = 0;
         for (int id : users.userId) count += id != ORBIS_USER_SERVICE_USER_ID_INVALID;
         rows_.push_back({"Users signed in", format("%d", count), theme::White});

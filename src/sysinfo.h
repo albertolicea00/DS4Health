@@ -28,6 +28,7 @@ public:
 
 private:
     void collect();
+    void collectRows();
     std::vector<InfoRow> rows_;
     Uint32 nextAt_ = 0;
     bool netReady_ = false;

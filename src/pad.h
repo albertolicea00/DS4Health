@@ -102,6 +102,12 @@ private:
     int rate = 0;
     std::uint64_t sampleStamp = 0;
     Uint32 sampleReadAt = 0;
+    // Buffered-read counters for the periodic "pad stats" log line.
+    int readCalls = 0;
+    int readReports = 0;
+    int readErrors = 0;
+    int lastReadError = 0;
+    Uint32 statsAt = 0;
     PadState info{};
     void close();
 #else
