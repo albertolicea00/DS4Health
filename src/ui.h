@@ -89,11 +89,13 @@ private:
     struct Entry {
         std::string value;
         SDL_Texture* texture = nullptr;
+        SDL_Color tint{0, 0, 0, 0};
         int w = 0;
         int h = 0;
     };
     TTF_Font* font(int size, bool bold);
-    SDL_Surface* renderSurface(TTF_Font* font, const std::string& value, float spacing);
+    // Renders text already colored, with tint.a as its opacity.
+    SDL_Surface* renderSurface(TTF_Font* font, const std::string& value, float spacing, SDL_Color tint);
 
     SDL_Renderer* renderer_;
     std::string fontPath_;

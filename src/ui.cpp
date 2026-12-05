@@ -9,6 +9,13 @@
 namespace {
 constexpr float Pi = 3.14159265358979323846f;
 
+// Opaque colors skip blending: the software renderer then fills with plain stores, which
+// is many times faster than its per-pixel blend path.
+void useColor(SDL_Renderer* renderer, SDL_Color c) {
+    SDL_SetRenderDrawBlendMode(renderer, c.a == 255 ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(renderer, c.r, c.g, c.b, c.a);
+}
+
 std::uint64_t cacheKey(int x, int y, const TextStyle& s) {
     const auto ux = static_cast<std::uint64_t>(std::clamp(x + 4096, 0, 16383));
     const auto uy = static_cast<std::uint64_t>(std::clamp(y + 4096, 0, 16383));
@@ -80,7 +87,7 @@ int Screen::measure(const std::string& value, int size, bool bold, float spacing
     return w;
 }
 
-SDL_Surface* Screen::renderSurface(TTF_Font* f, const std::string& value, float spacing) {
+static SDL_Surface* renderWhite(TTF_Font* f, const std::string& value, float spacing) {
     constexpr SDL_Color white{255, 255, 255, 255};
     if (spacing <= 0) return TTF_RenderUTF8_Blended(f, value.c_str(), white);
     const auto characters = utf8Characters(value);
@@ -115,6 +122,30 @@ SDL_Surface* Screen::renderSurface(TTF_Font* f, const std::string& value, float 
     return out;
 }
 
+SDL_Surface* Screen::renderSurface(TTF_Font* f, const std::string& value, float spacing, SDL_Color tint) {
+    SDL_Surface* white = renderWhite(f, value, spacing);
+    if (!white) return nullptr;
+    SDL_Surface* out = white->format->format == SDL_PIXELFORMAT_ARGB8888
+                           ? white
+                           : SDL_ConvertSurfaceFormat(white, SDL_PIXELFORMAT_ARGB8888, 0);
+    if (out != white) SDL_FreeSurface(white);
+    if (!out) return nullptr;
+    // Keep each pixel's coverage, replace the color and scale coverage by the opacity.
+    const Uint32 rgb = (static_cast<Uint32>(tint.r) << 16) | (static_cast<Uint32>(tint.g) << 8) | tint.b;
+    if (SDL_LockSurface(out) == 0) {
+        for (int y = 0; y < out->h; ++y) {
+            auto* row = reinterpret_cast<Uint32*>(static_cast<Uint8*>(out->pixels) + y * out->pitch);
+            for (int x = 0; x < out->w; ++x) {
+                const Uint32 coverage = row[x] >> 24;
+                const Uint32 alpha = tint.a == 255 ? coverage : (coverage * tint.a + 127) / 255;
+                row[x] = (alpha << 24) | rgb;
+            }
+        }
+        SDL_UnlockSurface(out);
+    }
+    return out;
+}
+
 int Screen::text(int x, int y, const std::string& value, const TextStyle& style) {
     if (value.empty()) return 0;
     TTF_Font* f = font(style.size, style.bold);
@@ -124,10 +155,12 @@ int Screen::text(int x, int y, const std::string& value, const TextStyle& style)
         cache_.clear();
     }
     Entry& entry = cache_[cacheKey(x, y, style)];
-    if (!entry.texture || entry.value != value) {
+    const SDL_Color tint{style.color.r, style.color.g, style.color.b, style.alpha};
+    if (!entry.texture || entry.value != value || entry.tint.r != tint.r || entry.tint.g != tint.g ||
+        entry.tint.b != tint.b || entry.tint.a != tint.a) {
         if (entry.texture) SDL_DestroyTexture(entry.texture);
         entry.texture = nullptr;
-        if (SDL_Surface* surface = renderSurface(f, value, style.spacing)) {
+        if (SDL_Surface* surface = renderSurface(f, value, style.spacing, tint)) {
             entry.texture = SDL_CreateTextureFromSurface(renderer_, surface);
             if (entry.texture) SDL_SetTextureBlendMode(entry.texture, SDL_BLENDMODE_BLEND);
             entry.w = surface->w;
@@ -135,14 +168,15 @@ int Screen::text(int x, int y, const std::string& value, const TextStyle& style)
             SDL_FreeSurface(surface);
         }
         entry.value = value;
+        entry.tint = tint;
     }
     if (!entry.texture) return 0;
     int left = x;
     if (style.align == Align::Center) left = x - entry.w / 2;
     if (style.align == Align::Right) left = x - entry.w;
     const SDL_Rect target{left, y, entry.w, entry.h};
-    SDL_SetTextureColorMod(entry.texture, style.color.r, style.color.g, style.color.b);
-    SDL_SetTextureAlphaMod(entry.texture, style.alpha);
+    // Color and opacity are baked into the pixels: without color or alpha modulation the
+    // software renderer uses its fast per-pixel-alpha blitter (about 10x faster).
     SDL_RenderCopy(renderer_, entry.texture, nullptr, &target);
     return entry.w;
 }
@@ -194,23 +228,23 @@ int Screen::paragraph(int x, int y, int width, const std::string& value, const T
 void Screen::fill(int x, int y, int w, int h, SDL_Color c) {
     if (w <= 0 || h <= 0) return;
     const SDL_Rect rect{x, y, w, h};
-    SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, c.a);
+    useColor(renderer_, c);
     SDL_RenderFillRect(renderer_, &rect);
 }
 
 void Screen::frame(int x, int y, int w, int h, SDL_Color c) {
     const SDL_Rect rect{x, y, w, h};
-    SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, c.a);
+    useColor(renderer_, c);
     SDL_RenderDrawRect(renderer_, &rect);
 }
 
 void Screen::hline(int x1, int x2, int y, SDL_Color c) {
-    SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, c.a);
+    useColor(renderer_, c);
     SDL_RenderDrawLine(renderer_, x1, y, x2, y);
 }
 
 void Screen::vline(int x, int y1, int y2, SDL_Color c) {
-    SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, c.a);
+    useColor(renderer_, c);
     SDL_RenderDrawLine(renderer_, x, y1, x, y2);
 }
 
@@ -221,7 +255,7 @@ void Screen::polygon(const std::vector<Pt>& points, SDL_Color c) {
         minY = std::min(minY, p.y);
         maxY = std::max(maxY, p.y);
     }
-    SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, c.a);
+    useColor(renderer_, c);
     std::vector<float> xs;
     for (int y = static_cast<int>(std::ceil(minY - 0.5f)); y <= static_cast<int>(std::floor(maxY - 0.5f)); ++y) {
         const float sy = y + 0.5f;
@@ -245,7 +279,7 @@ void Screen::line(Pt a, Pt b, float width, SDL_Color c, bool roundCaps) {
     const float dx = b.x - a.x, dy = b.y - a.y;
     const float length = std::sqrt(dx * dx + dy * dy);
     if (width <= 1.25f) {
-        SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, c.a);
+        useColor(renderer_, c);
         SDL_RenderDrawLine(renderer_, static_cast<int>(std::lround(a.x)), static_cast<int>(std::lround(a.y)),
                            static_cast<int>(std::lround(b.x)), static_cast<int>(std::lround(b.y)));
         return;
@@ -271,7 +305,7 @@ void Screen::polyline(const std::vector<Pt>& points, float width, SDL_Color c, b
 
 void Screen::disc(float cx, float cy, float r, SDL_Color c) {
     if (r <= 0) return;
-    SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, c.a);
+    useColor(renderer_, c);
     for (int y = static_cast<int>(std::ceil(cy - r - 0.5f)); y <= static_cast<int>(std::floor(cy + r - 0.5f)); ++y) {
         const float sy = y + 0.5f - cy;
         if (std::abs(sy) > r) continue;
@@ -285,7 +319,7 @@ void Screen::disc(float cx, float cy, float r, SDL_Color c) {
 void Screen::ring(float cx, float cy, float r, float width, SDL_Color c) {
     const float outer = r + width * 0.5f;
     const float inner = std::max(0.0f, r - width * 0.5f);
-    SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, c.a);
+    useColor(renderer_, c);
     for (int y = static_cast<int>(std::ceil(cy - outer - 0.5f)); y <= static_cast<int>(std::floor(cy + outer - 0.5f)); ++y) {
         const float sy = y + 0.5f - cy;
         if (std::abs(sy) > outer) continue;
@@ -317,7 +351,7 @@ void Screen::dashedRing(float cx, float cy, float r, float width, float dash, fl
 }
 
 void Screen::dashedFrame(int x, int y, int w, int h, SDL_Color c) {
-    SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, c.a);
+    useColor(renderer_, c);
     for (int i = 0; i < w; i += 8) {
         const int e = std::min(i + 3, w - 1);
         SDL_RenderDrawLine(renderer_, x + i, y, x + e, y);
