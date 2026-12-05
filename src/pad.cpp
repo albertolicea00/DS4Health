@@ -162,6 +162,12 @@ PadState Pad::read(Uint32 now) {
     // controller's report rate. The displayed state still comes from scePadReadState.
     static OrbisPadData buffered[MaxMotionSamples];
     const int count = scePadRead(handle, buffered, MaxMotionSamples);
+    static bool loggedReadResult = false;
+    if (!loggedReadResult && count != 0) {
+        // Logged once: tells whether buffered reads (report rate, gyro samples) work on this console.
+        ds4Log("scePadRead returned %d (0x%08x)", count, static_cast<unsigned>(count));
+        loggedReadResult = true;
+    }
     if (count > 0) rateSamples += count;
     std::array<MotionSample, MaxMotionSamples> samples{};
     int sampleCount = 0;
