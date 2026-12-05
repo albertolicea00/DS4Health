@@ -12,15 +12,26 @@
 #include "ui.h"
 #include "views.h"
 
+#include <algorithm>
 #include <array>
+#include <csignal>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
+
+#ifdef DS4_PS4
+// OpenOrbis declares these exports as void f(); declare the real signatures under new names.
+extern "C" int ds4SystemServiceGetStatus(void* status) __asm__("sceSystemServiceGetStatus");
+extern "C" int ds4SystemServiceReceiveEvent(void* event) __asm__("sceSystemServiceReceiveEvent");
+#endif
 
 namespace {
 
 constexpr std::array<SDL_Color, 4> LightColors{{{255, 0, 0, 255}, {0, 255, 0, 255},
                                                 {0, 0, 255, 255}, {255, 255, 255, 255}}};
+constexpr std::array<const char*, TabCount> TabLogNames{{"Live", "Device test", "Report", "About"}};
 
 enum Action : unsigned {
     PrevTab = 1u << 0,
@@ -30,6 +41,17 @@ enum Action : unsigned {
     NextSlot = 1u << 4,
     Restart = 1u << 5,
 };
+
+std::string actionNames(unsigned actions) {
+    std::string out;
+    const std::array<std::pair<unsigned, const char*>, 6> names{{{PrevTab, "PrevTab"}, {NextTab, "NextTab"},
+                                                                 {OutputTest, "OutputTest"}, {Recenter, "Recenter"},
+                                                                 {NextSlot, "NextSlot"}, {Restart, "Restart"}}};
+    for (const auto& [bit, name] : names) {
+        if (actions & bit) out += (out.empty() ? "" : "+") + std::string(name);
+    }
+    return out;
+}
 
 // Controller shortcuts. Options acts as a modifier so plain presses stay free for testing.
 unsigned comboActions(const PadState& s) {
@@ -47,10 +69,157 @@ unsigned comboActions(const PadState& s) {
     return actions;
 }
 
+// ---------- Diagnostics ----------
+
+volatile std::sig_atomic_t quitSignal = 0;
+
+void onQuitSignal(int signal) {
+    quitSignal = signal;
+    ds4LogRaw(signal == SIGTERM ? "signal: SIGTERM received; leaving main loop"
+              : signal == SIGINT ? "signal: SIGINT received; leaving main loop"
+              : signal == SIGHUP ? "signal: SIGHUP received; leaving main loop"
+                                 : "signal: quit signal received; leaving main loop");
+}
+
+void onFatalSignal(int signal) {
+    ds4LogRaw(signal == SIGSEGV ? "signal: SIGSEGV (invalid memory access)"
+              : signal == SIGBUS ? "signal: SIGBUS"
+              : signal == SIGILL ? "signal: SIGILL"
+              : signal == SIGFPE ? "signal: SIGFPE"
+              : signal == SIGABRT ? "signal: SIGABRT"
+                                  : "signal: fatal signal");
+    std::signal(signal, SIG_DFL);
+    std::raise(signal);
+}
+
+void onExit() { ds4LogRaw("atexit: process exiting"); }
+
+void installSignalHandlers() {
+    for (int s : {SIGTERM, SIGINT, SIGHUP}) std::signal(s, onQuitSignal);
+    for (int s : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) std::signal(s, onFatalSignal);
+    std::signal(SIGPIPE, SIG_IGN);
+    std::atexit(onExit);
+    ds4Log("signal handlers installed");
+}
+
+const char* eventName(Uint32 type) {
+    switch (type) {
+        case SDL_QUIT: return "QUIT";
+        case SDL_APP_TERMINATING: return "APP_TERMINATING";
+        case SDL_APP_LOWMEMORY: return "APP_LOWMEMORY";
+        case SDL_APP_WILLENTERBACKGROUND: return "APP_WILLENTERBACKGROUND";
+        case SDL_APP_DIDENTERBACKGROUND: return "APP_DIDENTERBACKGROUND";
+        case SDL_APP_WILLENTERFOREGROUND: return "APP_WILLENTERFOREGROUND";
+        case SDL_APP_DIDENTERFOREGROUND: return "APP_DIDENTERFOREGROUND";
+        case SDL_WINDOWEVENT: return "WINDOWEVENT";
+        case SDL_KEYDOWN: return "KEYDOWN";
+        case SDL_KEYUP: return "KEYUP";
+        case SDL_MOUSEBUTTONDOWN: return "MOUSEBUTTONDOWN";
+        case SDL_MOUSEBUTTONUP: return "MOUSEBUTTONUP";
+        case SDL_JOYDEVICEADDED: return "JOYDEVICEADDED";
+        case SDL_JOYDEVICEREMOVED: return "JOYDEVICEREMOVED";
+        case SDL_CONTROLLERDEVICEADDED: return "CONTROLLERDEVICEADDED";
+        case SDL_CONTROLLERDEVICEREMOVED: return "CONTROLLERDEVICEREMOVED";
+        case SDL_CONTROLLERDEVICEREMAPPED: return "CONTROLLERDEVICEREMAPPED";
+        case SDL_RENDER_TARGETS_RESET: return "RENDER_TARGETS_RESET";
+        case SDL_RENDER_DEVICE_RESET: return "RENDER_DEVICE_RESET";
+        default: return nullptr;
+    }
+}
+
+// Events that fire continuously while something is held or moved; not worth a log line each.
+bool noisyEvent(Uint32 type) {
+    return type == SDL_MOUSEMOTION || type == SDL_JOYAXISMOTION || type == SDL_CONTROLLERAXISMOTION ||
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+           type == SDL_CONTROLLERSENSORUPDATE || type == SDL_CONTROLLERTOUCHPADMOTION ||
+#endif
+           type == SDL_FINGERMOTION || type == SDL_JOYBALLMOTION || type == SDL_JOYHATMOTION ||
+           type == SDL_JOYBUTTONDOWN || type == SDL_JOYBUTTONUP || type == SDL_CONTROLLERBUTTONDOWN ||
+           type == SDL_CONTROLLERBUTTONUP || type == SDL_TEXTINPUT || type == SDL_MOUSEWHEEL;
+}
+
+void logEvent(const SDL_Event& event) {
+    if (noisyEvent(event.type)) return;
+    const char* name = eventName(event.type);
+    if (event.type == SDL_WINDOWEVENT) {
+        ds4Log("sdl event: WINDOWEVENT %d (data %d, %d)", event.window.event, event.window.data1, event.window.data2);
+    } else if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) {
+        if (!event.key.repeat) ds4Log("sdl event: %s %s", name, SDL_GetKeyName(event.key.keysym.sym));
+    } else if (name) {
+        ds4Log("sdl event: %s", name);
+    } else {
+        ds4Log("sdl event: type 0x%x", event.type);
+    }
+}
+
+#ifdef DS4_PS4
+// System service status, read into an oversized buffer because only the leading fields are
+// relied on: int32 event count, then flags for system UI overlay and background execution.
+struct SystemStatus {
+    int events = -1;
+    bool overlay = false;
+    bool background = false;
+    int result = 0;
+};
+
+SystemStatus readSystemStatus() {
+    alignas(8) static unsigned char buffer[512];
+    std::fill(std::begin(buffer), std::end(buffer), 0);
+    SystemStatus s;
+    s.result = ds4SystemServiceGetStatus(buffer);
+    if (s.result == 0) {
+        std::memcpy(&s.events, buffer, sizeof(int));
+        s.overlay = buffer[4] != 0;
+        s.background = buffer[5] != 0;
+    }
+    return s;
+}
+
+void pollSystemService(SystemStatus& last, Uint32 now, Uint32& nextAt) {
+    if (!SDL_TICKS_PASSED(now, nextAt)) return;
+    nextAt = now + 200;
+    const SystemStatus s = readSystemStatus();
+    if (s.result != last.result || s.overlay != last.overlay || s.background != last.background ||
+        (s.events > 0) != (last.events > 0)) {
+        ds4Log("system status: result=0x%08x events=%d overlay=%d background=%d", static_cast<unsigned>(s.result),
+               s.events, s.overlay ? 1 : 0, s.background ? 1 : 0);
+    }
+    if (s.result == 0 && s.events > 0 && s.events < 64) {
+        alignas(8) static unsigned char event[16384];
+        for (int i = 0; i < std::min(s.events, 8); ++i) {
+            std::fill(std::begin(event), std::end(event), 0);
+            const int received = ds4SystemServiceReceiveEvent(event);
+            int type = 0;
+            std::memcpy(&type, event, sizeof(int));
+            ds4Log("system event: receive=0x%08x type=0x%08x", static_cast<unsigned>(received), static_cast<unsigned>(type));
+            if (received != 0) break;
+        }
+    }
+    last = s;
+}
+#endif
+
+void logChecks(const std::vector<Check>& checks, std::vector<Status>& last, const Verdict& summary, std::string& lastVerdict) {
+    if (last.size() != checks.size()) last.assign(checks.size(), Status::Pending);
+    for (std::size_t i = 0; i < checks.size(); ++i) {
+        if (checks[i].status == last[i]) continue;
+        ds4Log("check: %s / %s -> %s (%s)", checks[i].area.c_str(), checks[i].check.c_str(),
+               statusLabel(checks[i].status), checks[i].detail.c_str());
+        last[i] = checks[i].status;
+    }
+    if (summary.title != lastVerdict) {
+        ds4Log("verdict: %s; %s", summary.title.c_str(), summary.summary.c_str());
+        lastVerdict = summary.title;
+    }
+}
+
 int run() {
 #ifdef DS4_PS4
     SDL_DisplayMode mode{};
-    const bool detected = SDL_GetCurrentDisplayMode(0, &mode) == 0 && mode.w > 0 && mode.h > 0;
+    const int modeResult = SDL_GetCurrentDisplayMode(0, &mode);
+    ds4Log("display mode: result=%d %dx%d @%d Hz format=%s", modeResult, mode.w, mode.h, mode.refresh_rate,
+           SDL_GetPixelFormatName(mode.format));
+    const bool detected = modeResult == 0 && mode.w > 0 && mode.h > 0;
     const int windowWidth = detected ? mode.w : CanvasWidth;
     const int windowHeight = detected ? mode.h : CanvasHeight;
     constexpr int position = 0;
@@ -67,35 +236,54 @@ int run() {
     constexpr const char* modelPath = "assets/dualshock4";
     constexpr const char* iconPath = "assets/icon.bmp";
 #endif
-    ds4Log("window %dx%d", windowWidth, windowHeight);
+    ds4Log("creating window %dx%d", windowWidth, windowHeight);
     auto* window = SDL_CreateWindow("DS4Health", position, position, windowWidth, windowHeight, flags);
     if (!window) {
         ds4Log("window creation failed: %s", SDL_GetError());
         return 1;
     }
+    ds4Log("window created");
 #ifdef DS4_PS4
     auto* surface = SDL_GetWindowSurface(window);
+    if (surface)
+        ds4Log("window surface: %dx%d format=%s pitch=%d", surface->w, surface->h,
+               SDL_GetPixelFormatName(surface->format->format), surface->pitch);
+    else
+        ds4Log("window surface unavailable: %s", SDL_GetError());
     auto* renderer = surface ? SDL_CreateSoftwareRenderer(surface) : nullptr;
 #else
     auto* renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-    if (!renderer) renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
+    if (!renderer) {
+        ds4Log("accelerated renderer unavailable (%s); trying software", SDL_GetError());
+        renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
+    }
 #endif
     int result = 1;
     if (!renderer) ds4Log("renderer creation failed: %s", SDL_GetError());
     if (renderer) {
+        SDL_RendererInfo info{};
+        if (SDL_GetRendererInfo(renderer, &info) == 0)
+            ds4Log("renderer: %s flags=0x%x", info.name, info.flags);
         Screen ui(renderer);
-        if (ui.load(fontPath) && SDL_RenderSetLogicalSize(renderer, CanvasWidth, CanvasHeight) == 0) {
+        const bool fontLoaded = ui.load(fontPath);
+        ds4Log("font %s: %s", fontPath, fontLoaded ? "loaded" : "failed");
+        const int logical = fontLoaded ? SDL_RenderSetLogicalSize(renderer, CanvasWidth, CanvasHeight) : -1;
+        if (fontLoaded) ds4Log("logical size %dx%d: result=%d", CanvasWidth, CanvasHeight, logical);
+        if (fontLoaded && logical == 0) {
             Controller3D model;
             if (!model.load(renderer, modelPath, theme::Background)) ds4Log("3D controller view unavailable; check packaged model files");
             SDL_Texture* icon = nullptr;
             if (SDL_Surface* bitmap = SDL_LoadBMP(iconPath)) {
                 icon = SDL_CreateTextureFromSurface(renderer, bitmap);
+                ds4Log("app icon %s: %dx%d texture=%s", iconPath, bitmap->w, bitmap->h, icon ? "ok" : SDL_GetError());
                 SDL_FreeSurface(bitmap);
             } else {
                 ds4Log("app icon unavailable: %s", SDL_GetError());
             }
 
+            ds4Log("initializing pad");
             Pad pad;
+            ds4Log("initializing system info");
             SystemInfo system;
             HealthTest test;
             InputLog log;
@@ -108,28 +296,41 @@ int run() {
             bool loggedConnected = false;
             int loggedSlot = 0;
             bool running = true;
+            std::vector<Status> loggedChecks;
+            std::string loggedVerdict;
             result = 0;
-            // Frame timing, written to the log every 5 seconds.
+            // Frame timing: a heartbeat line every second, and an immediate line for slow frames.
             const double tick = 1000.0 / static_cast<double>(SDL_GetPerformanceFrequency());
-            Uint32 perfAt = SDL_GetTicks();
-            int perfFrames = 0;
-            double perfUpdate = 0, perfDraw = 0, perfPresent = 0;
+            Uint32 beatAt = SDL_GetTicks();
+            unsigned long long frame = 0;
+            int beatFrames = 0;
+            double beatUpdate = 0, beatDraw = 0, beatPresent = 0, beatWorst = 0;
+            int beatSamples = 0;
 #ifdef DS4_PS4
+            SystemStatus systemStatus;
+            Uint32 systemPollAt = 0;
             SDL_ShowCursor(SDL_DISABLE);
 #else
             const auto frequency = SDL_GetPerformanceFrequency();
             const auto frameTime = frequency / 60;
             auto deadline = SDL_GetPerformanceCounter();
 #endif
+            ds4Log("entering main loop");
             while (running) {
+                ++frame;
+                // The first frames log every step, to show where startup stops if it does.
+                const bool trace = frame <= 3;
+                if (trace) ds4Log("frame %llu: events", frame);
                 unsigned keyboard = 0;
                 int clickedTab = -1;
                 SDL_Event event;
                 while (SDL_PollEvent(&event)) {
+                    logEvent(event);
                     if (event.type == SDL_QUIT) {
                         ds4Log("SDL_QUIT received");
                         running = false;
                     }
+                    if (event.type == SDL_APP_TERMINATING) running = false;
                     if (event.type == SDL_KEYDOWN && !event.key.repeat) {
                         switch (event.key.keysym.sym) {
                             case SDLK_ESCAPE: running = false; break;
@@ -145,9 +346,20 @@ int run() {
                     if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT)
                         clickedTab = tabAt(ui, tab, event.button.x, event.button.y);
                 }
-                if (!running) break;
+                if (quitSignal) {
+                    ds4Log("quit signal %d handled; leaving main loop", static_cast<int>(quitSignal));
+                    running = false;
+                }
+                if (!running) {
+                    ds4Log("main loop exit requested at frame %llu", frame);
+                    break;
+                }
                 const Uint64 frameStart = SDL_GetPerformanceCounter();
                 const Uint32 now = SDL_GetTicks();
+#ifdef DS4_PS4
+                pollSystemService(systemStatus, now, systemPollAt);
+#endif
+                if (trace) ds4Log("frame %llu: pad read", frame);
                 const auto s = pad.read(now);
                 if (s.connected != loggedConnected || (s.connected && s.slot != loggedSlot)) {
                     ds4Log("controller %s%s%s", s.connected ? "connected" : "disconnected",
@@ -159,6 +371,7 @@ int run() {
                 // A different controller restarts the test; a brief disconnect does not.
                 if (s.connected && s.slot != testedSlot) {
                     if (testedSlot != 0) {
+                        ds4Log("different controller slot %d (was %d); test reset", s.slot, testedSlot);
                         test.reset(now);
                         saved = SaveState::None;
                     }
@@ -167,18 +380,22 @@ int run() {
                 const unsigned combos = comboActions(s);
                 // Suppress buttons held across a slot change until released.
                 const unsigned actions = keyboard | (previousSlot == s.slot ? combos & ~previousActions : 0);
+                if (actions) ds4Log("actions: %s (%s)", actionNames(actions).c_str(), keyboard ? "keyboard" : "controller");
                 previousSlot = s.slot;
                 previousActions = combos;
 
+                if (trace) ds4Log("frame %llu: update", frame);
                 model.update(s);
                 test.update(s, now);
                 log.update(s, now);
                 system.refresh(now);
+                beatSamples += s.motionSampleCount;
 
                 const int previousTab = tab;
                 if (actions & PrevTab) tab = (tab + TabCount - 1) % TabCount;
                 if (actions & NextTab) tab = (tab + 1) % TabCount;
                 if (clickedTab >= 0) tab = clickedTab;
+                if (tab != previousTab) ds4Log("tab: %s -> %s", TabLogNames[previousTab], TabLogNames[tab]);
                 if (actions & NextSlot) {
                     ds4Log("next controller slot requested");
                     pad.next();
@@ -186,6 +403,7 @@ int run() {
                 if (actions & Recenter) {
                     model.recenter();
                     log.add(now, "3D view", "recentered", theme::Blue);
+                    ds4Log("3D view recentered");
                 }
                 if (actions & Restart) {
                     test.reset(now);
@@ -199,19 +417,23 @@ int run() {
                     output.led = pad.light(LightColors[output.lightIndex]);
                     output.rumble = pad.rumble(now);
                     log.add(now, "Output", "lightbar+rumble", theme::Amber);
-                    ds4Log("output test: light=%d rumble=%d", static_cast<int>(output.led), static_cast<int>(output.rumble));
+                    ds4Log("output test: color=%d light=%d rumble=%d", output.lightIndex, static_cast<int>(output.led),
+                           static_cast<int>(output.rumble));
                 }
 
                 const auto checks = buildChecks(test, s, output);
                 const auto summary = verdict(checks);
+                logChecks(checks, loggedChecks, summary, loggedVerdict);
                 if (tab == TabReport && previousTab != TabReport) {
                     saved = writeReport(summary, checks, controllerRows(s), system.console(), now - test.startedAt())
                                 ? SaveState::Saved
                                 : SaveState::Failed;
                 }
 
+                if (trace) ds4Log("frame %llu: draw", frame);
                 const Uint64 drawStart = SDL_GetPerformanceCounter();
                 drawFrame(ui, ViewState{s, test, log, system, output, checks, summary, model, icon, tab, now, saved});
+                if (trace) ds4Log("frame %llu: present", frame);
                 const Uint64 presentStart = SDL_GetPerformanceCounter();
                 SDL_RenderPresent(renderer);
 #ifdef DS4_PS4
@@ -223,17 +445,29 @@ int run() {
                 }
 #endif
                 const Uint64 frameEnd = SDL_GetPerformanceCounter();
-                perfUpdate += (drawStart - frameStart) * tick;
-                perfDraw += (presentStart - drawStart) * tick;
-                perfPresent += (frameEnd - presentStart) * tick;
-                ++perfFrames;
-                if (now - perfAt >= 5000) {
-                    ds4Log("perf: %.1f fps; update %.1f ms, draw %.1f ms, present %.1f ms; tab %d",
-                           perfFrames * 1000.0 / (now - perfAt), perfUpdate / perfFrames, perfDraw / perfFrames,
-                           perfPresent / perfFrames, tab);
-                    perfAt = now;
-                    perfFrames = 0;
-                    perfUpdate = perfDraw = perfPresent = 0;
+                if (trace) ds4Log("frame %llu: done", frame);
+                const double update = (drawStart - frameStart) * tick;
+                const double draw = (presentStart - drawStart) * tick;
+                const double present = (frameEnd - presentStart) * tick;
+                const double total = update + draw + present;
+                if (total > 400.0)
+                    ds4Log("slow frame %llu: %.0f ms (update %.0f, draw %.0f, present %.0f) tab %s", frame, total,
+                           update, draw, present, TabLogNames[tab]);
+                beatUpdate += update;
+                beatDraw += draw;
+                beatPresent += present;
+                beatWorst = std::max(beatWorst, total);
+                ++beatFrames;
+                if (now - beatAt >= 1000) {
+                    ds4Log("alive: frame %llu, %.1f fps, avg update %.1f / draw %.1f / present %.1f ms, worst %.0f ms; "
+                           "tab %s; pad %s slot %d buttons 0x%04x rate %d gyro samples %d",
+                           frame, beatFrames * 1000.0 / (now - beatAt), beatUpdate / beatFrames, beatDraw / beatFrames,
+                           beatPresent / beatFrames, beatWorst, TabLogNames[tab], s.connected ? "on" : "off", s.slot,
+                           s.buttons, s.reportRate, beatSamples);
+                    beatAt = now;
+                    beatFrames = 0;
+                    beatSamples = 0;
+                    beatUpdate = beatDraw = beatPresent = beatWorst = 0;
                 }
 #ifndef DS4_PS4
                 deadline += frameTime;
@@ -245,13 +479,18 @@ int run() {
                 }
 #endif
             }
+            ds4Log("main loop ended after %llu frames; releasing resources", frame);
             if (icon) SDL_DestroyTexture(icon);
+            ds4Log("releasing system info, pad and 3D view");
         } else {
             ds4Log("Could not load %s or set render size: %s", fontPath, SDL_GetError());
         }
+        ds4Log("resources released");
     }
     if (renderer) SDL_DestroyRenderer(renderer);
+    ds4Log("renderer destroyed");
     SDL_DestroyWindow(window);
+    ds4Log("window destroyed");
     return result;
 }
 }
@@ -259,22 +498,34 @@ int run() {
 int main(int, char**) {
     SDL_SetMainReady();
     ds4LogOpen();
-    ds4Log("startup");
+    ds4Log("startup: DS4Health %s, built %s %s", appVersion().c_str(), __DATE__, __TIME__);
+    SDL_version compiled{}, linked{};
+    SDL_VERSION(&compiled);
+    SDL_GetVersion(&linked);
+    ds4Log("SDL compiled %d.%d.%d, linked %d.%d.%d; SDL_ttf %d.%d.%d", compiled.major, compiled.minor, compiled.patch,
+           linked.major, linked.minor, linked.patch, SDL_TTF_MAJOR_VERSION, SDL_TTF_MINOR_VERSION, SDL_TTF_PATCHLEVEL);
+    installSignalHandlers();
 #ifdef DS4_PS4
     constexpr Uint32 systems = SDL_INIT_VIDEO | SDL_INIT_TIMER;
 #else
     constexpr Uint32 systems = SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_GAMECONTROLLER;
 #endif
+    ds4Log("SDL_Init");
     if (SDL_Init(systems) < 0) {
         ds4Log("SDL_Init failed: %s", SDL_GetError());
         ds4LogClose();
         return 1;
     }
+    ds4Log("SDL ready: video driver %s, %d display(s), %d CPU(s), %d MB RAM",
+           SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "none", SDL_GetNumVideoDisplays(),
+           SDL_GetCPUCount(), SDL_GetSystemRAM());
     int result = 1;
     if (TTF_Init() == 0) {
+        ds4Log("TTF_Init ok");
         result = run();
         if (result != 0) ds4Log("application returned error: %s", SDL_GetError());
         TTF_Quit();
+        ds4Log("TTF_Quit done");
     } else {
         ds4Log("TTF_Init failed: %s", TTF_GetError());
     }

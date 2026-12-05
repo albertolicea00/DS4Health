@@ -55,7 +55,7 @@ PS4_CXXFLAGS := $(COMMON_CXXFLAGS) --target=x86_64-pc-freebsd12-elf -fPIC -funwi
 	-isystem "$(PS4_PORTLIBS)/include" -isystem "$(PS4_PORTLIBS)/include/SDL2" \
 	-isystem "$(TOOLCHAIN)/include" -isystem "$(TOOLCHAIN)/include/SDL2"
 PS4_LIBS := $(PS4_TTF_LIBS) -lSDL2 -lc++ -lSceUserService -lSceVideoOut \
-	-lSceAudioOut -lScePad -lSceNet -lSceNetCtl -lSceSysmodule -lm -lc -lkernel
+	-lSceAudioOut -lScePad -lSceNet -lSceNetCtl -lSceSystemService -lSceSysmodule -lm -lc -lkernel
 MODEL_FILES := $(wildcard assets/dualshock4/*.obj) assets/dualshock4/info.txt assets/dualshock4/ATTRIBUTION.txt
 PKG_FILES := eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/about/right.sprx \
 	sce_module/libc.prx sce_module/libSceFios2.prx assets/font.ttf assets/OFL.txt assets/icon.bmp $(MODEL_FILES)
