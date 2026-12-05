@@ -67,6 +67,7 @@ int run() {
     constexpr const char* modelPath = "assets/dualshock4";
     constexpr const char* iconPath = "assets/icon.bmp";
 #endif
+    ds4Log("window %dx%d", windowWidth, windowHeight);
     auto* window = SDL_CreateWindow("DS4Health", position, position, windowWidth, windowHeight, flags);
     if (!window) {
         ds4Log("window creation failed: %s", SDL_GetError());
@@ -108,6 +109,11 @@ int run() {
             int loggedSlot = 0;
             bool running = true;
             result = 0;
+            // Frame timing, written to the log every 5 seconds.
+            const double tick = 1000.0 / static_cast<double>(SDL_GetPerformanceFrequency());
+            Uint32 perfAt = SDL_GetTicks();
+            int perfFrames = 0;
+            double perfUpdate = 0, perfDraw = 0, perfPresent = 0;
 #ifdef DS4_PS4
             SDL_ShowCursor(SDL_DISABLE);
 #else
@@ -140,6 +146,7 @@ int run() {
                         clickedTab = tabAt(ui, tab, event.button.x, event.button.y);
                 }
                 if (!running) break;
+                const Uint64 frameStart = SDL_GetPerformanceCounter();
                 const Uint32 now = SDL_GetTicks();
                 const auto s = pad.read(now);
                 if (s.connected != loggedConnected || (s.connected && s.slot != loggedSlot)) {
@@ -203,7 +210,9 @@ int run() {
                                 : SaveState::Failed;
                 }
 
+                const Uint64 drawStart = SDL_GetPerformanceCounter();
                 drawFrame(ui, ViewState{s, test, log, system, output, checks, summary, model, icon, tab, now, saved});
+                const Uint64 presentStart = SDL_GetPerformanceCounter();
                 SDL_RenderPresent(renderer);
 #ifdef DS4_PS4
                 // OpenOrbis presents the window surface on the next video flip.
@@ -212,7 +221,21 @@ int run() {
                     result = 1;
                     break;
                 }
-#else
+#endif
+                const Uint64 frameEnd = SDL_GetPerformanceCounter();
+                perfUpdate += (drawStart - frameStart) * tick;
+                perfDraw += (presentStart - drawStart) * tick;
+                perfPresent += (frameEnd - presentStart) * tick;
+                ++perfFrames;
+                if (now - perfAt >= 5000) {
+                    ds4Log("perf: %.1f fps; update %.1f ms, draw %.1f ms, present %.1f ms; tab %d",
+                           perfFrames * 1000.0 / (now - perfAt), perfUpdate / perfFrames, perfDraw / perfFrames,
+                           perfPresent / perfFrames, tab);
+                    perfAt = now;
+                    perfFrames = 0;
+                    perfUpdate = perfDraw = perfPresent = 0;
+                }
+#ifndef DS4_PS4
                 deadline += frameTime;
                 const auto counter = SDL_GetPerformanceCounter();
                 if (counter < deadline) {
