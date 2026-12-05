@@ -356,7 +356,7 @@ struct Controller3D::Impl {
         if (lastMotionCounter && now > lastMotionCounter && frequency) {
             seconds = std::clamp(static_cast<float>(now - lastMotionCounter) /
                                      static_cast<float>(frequency),
-                                 0.0f, 0.05f);
+                                 0.0f, 0.25f);
         }
         lastMotionCounter = now;
 
