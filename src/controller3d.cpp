@@ -16,6 +16,11 @@
 namespace {
 constexpr int ImageWidth = 800;
 constexpr int ImageHeight = 500;
+// The rasterized image is scaled to this size with bilinear filtering before it is uploaded, so
+// the renderer copies it 1:1 instead of stretching it with nearest-neighbour sampling (which
+// duplicates some rows and columns and makes edges look jagged). Matches the Live tab's view.
+constexpr int OutputWidth = 1228;
+constexpr int OutputHeight = 768;
 constexpr float Pi = 3.14159265358979323846f;
 
 struct Vec3 {
@@ -91,6 +96,8 @@ struct Mesh {
     std::vector<std::array<int, 3>> triangles;
     // Smoothed normal at each triangle corner, in model space (see computeNormals).
     std::vector<std::array<Vec3, 3>> normals;
+    // Face buttons: centre and radius of the cap across x and z, for drawing its symbol.
+    float capX = 0, capZ = 0, capRadius = 1;
     Vec3 position{};
     float stickMax = 0.436332f;
     float triggerMax = 0.575959f;
@@ -175,6 +182,93 @@ void computeNormals(Mesh& mesh) {
     }
 }
 
+enum class Symbol { None, Cross, Circle, Square, Triangle };
+
+Symbol symbolFor(const std::string& name) {
+    if (name == "a_button.obj") return Symbol::Cross;
+    if (name == "b_button.obj") return Symbol::Circle;
+    if (name == "x_button.obj") return Symbol::Square;
+    if (name == "y_button.obj") return Symbol::Triangle;
+    return Symbol::None;
+}
+
+std::array<float, 3> symbolColor(Symbol symbol) {
+    switch (symbol) {
+        case Symbol::Cross: return {120, 178, 255};
+        case Symbol::Circle: return {255, 96, 116};
+        case Symbol::Square: return {244, 136, 214};
+        case Symbol::Triangle: return {70, 226, 176};
+        default: return {0, 0, 0};
+    }
+}
+
+// Coverage (0 to 1) of a symbol's stroke at cap coordinates (u, v), which run from -1 to 1
+// across the cap with +v toward the top of the controller (the model's -z). `pixel` is one screen pixel in
+// those units, so stroke edges are anti-aliased.
+float symbolCoverage(Symbol symbol, float u, float v, float pixel) {
+    auto stroke = [&](float distance, float half) {
+        return std::clamp((half - std::abs(distance)) / pixel + 0.5f, 0.0f, 1.0f);
+    };
+    auto inside = [&](float distance) { return std::clamp(-distance / pixel + 0.5f, 0.0f, 1.0f); };
+    switch (symbol) {
+        case Symbol::Circle: return stroke(std::sqrt(u * u + v * v) - 0.40f, 0.085f);
+        case Symbol::Square: return stroke(std::max(std::abs(u), std::abs(v)) - 0.34f, 0.08f);
+        case Symbol::Cross: {
+            const float diagonal = std::min(std::abs(u - v), std::abs(u + v)) * 0.70710678f;
+            return stroke(diagonal, 0.085f) * inside(std::max(std::abs(u), std::abs(v)) - 0.40f);
+        }
+        case Symbol::Triangle: {
+            // Equilateral triangle pointing up; inradius 0.23, nudged down to look centred.
+            const float y = v + 0.05f;
+            const float edge = std::max({-y, 0.8660254f * u + 0.5f * y, -0.8660254f * u + 0.5f * y});
+            return stroke(edge - 0.23f, 0.08f);
+        }
+        default: return 0;
+    }
+}
+
+// Lighting at a vertex split into a diffuse factor and an additive part (highlight and rim),
+// so a face button can apply them to a per-pixel color (cap or symbol).
+struct Light {
+    float diffuse, r, g, b, u, v;
+};
+
+void drawSymbolTriangle(std::vector<Uint32>& pixels, std::vector<float>& depth, ScreenPoint a, ScreenPoint b,
+                        ScreenPoint c, Light la, Light lb, Light lc, std::array<float, 3> cap, Symbol symbol,
+                        std::array<float, 3> ink, float pixel) {
+    const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    if (std::abs(area) < 0.01f) return;
+    const int minX = std::max(0, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))));
+    const int maxX = std::min(ImageWidth - 1, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))));
+    const int minY = std::max(0, static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))));
+    const int maxY = std::min(ImageHeight - 1, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
+    const float inverse = 1.0f / area;
+    for (int y = minY; y <= maxY; ++y) {
+        for (int x = minX; x <= maxX; ++x) {
+            const float px = x + 0.5f, py = y + 0.5f;
+            const float wa = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) * inverse;
+            const float wb = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) * inverse;
+            const float wc = 1.0f - wa - wb;
+            if (wa < 0 || wb < 0 || wc < 0) continue;
+            const float z = wa * a.depth + wb * b.depth + wc * c.depth;
+            const auto index = static_cast<std::size_t>(y) * ImageWidth + x;
+            if (z <= depth[index]) continue;
+            depth[index] = z;
+            auto mix = [&](float va, float vb, float vc) { return wa * va + wb * vb + wc * vc; };
+            const float coverage = symbolCoverage(symbol, mix(la.u, lb.u, lc.u), mix(la.v, lb.v, lc.v), pixel);
+            const float diffuse = mix(la.diffuse, lb.diffuse, lc.diffuse);
+            const float add[3] = {mix(la.r, lb.r, lc.r), mix(la.g, lb.g, lc.g), mix(la.b, lb.b, lc.b)};
+            Uint32 out = 0xFF000000u;
+            for (int k = 0; k < 3; ++k) {
+                const float albedo = cap[k] + (ink[k] - cap[k]) * coverage;
+                const auto value = static_cast<Uint32>(std::clamp(albedo * diffuse + add[k], 0.0f, 255.0f));
+                out |= value << (16 - 8 * k);
+            }
+            pixels[index] = out;
+        }
+    }
+}
+
 // Surface finish per part: how glossy it looks.
 struct Finish {
     float specular;
@@ -185,18 +279,18 @@ Finish finishFor(const std::string& name) {
     if (name == "touchpad.obj") return {0.10f, 16};
     if (name == "top_shell.obj" || name == "bottom_shell.obj" || name == "extra.obj") return {0.28f, 32};
     if (name == "left_cap.obj" || name == "right_cap.obj") return {0.08f, 8};
+    if (name.rfind("dpad_", 0) == 0) return {0.22f, 32};
     return {0.45f, 64};  // Buttons, D-pad, rings, triggers, bumpers.
 }
 
 std::array<Uint8, 3> baseColor(const std::string& name) {
     if (name == "top_shell.obj") return {44, 54, 68};
     if (name == "bottom_shell.obj") return {22, 29, 39};
-    if (name == "x_button.obj") return {174, 150, 228}; // Square
-    if (name == "a_button.obj") return {94, 184, 245};  // Cross
-    if (name == "b_button.obj") return {239, 118, 151}; // Circle
-    if (name == "y_button.obj") return {97, 219, 170};  // Triangle
+    // Face button caps are dark like the real controller; their symbols carry the color.
+    if (name == "x_button.obj" || name == "a_button.obj" || name == "b_button.obj" || name == "y_button.obj")
+        return {34, 39, 47};
     if (name == "dpad_up.obj" || name == "dpad_down.obj" ||
-        name == "dpad_left.obj" || name == "dpad_right.obj") return {188, 202, 216};
+        name == "dpad_left.obj" || name == "dpad_right.obj") return {58, 67, 80};
     if (name == "touchpad.obj") return {65, 77, 92};
     if (name == "guide_button.obj") return {120, 160, 205};
     if (name == "left_ring.obj" || name == "right_ring.obj") return {105, 129, 151};
@@ -382,6 +476,9 @@ struct Controller3D::Impl {
     std::vector<Vec3> world;
     std::vector<ScreenPoint> projected;
     std::vector<Uint32> smoothed;
+    std::vector<Uint32> scaled;
+    std::vector<Uint32> widened;  // Source rows already scaled to the output width.
+    std::vector<std::pair<int, int>> columns, rows;  // Source index and 8-bit weight per output pixel.
     SDL_Color background{0, 0, 0, 0};
     std::string assetDirectory;
     bool ready = false;
@@ -496,18 +593,30 @@ struct Controller3D::Impl {
         }
     }
 
-    // Cheap anti-aliasing: where the depth jumps between neighbours (silhouettes and part
-    // boundaries) the pixel is blended with its four neighbours, softening the stair steps.
+    // Cheap anti-aliasing: on silhouettes and part boundaries (a depth jump) and on material
+    // boundaries (a brightness jump, e.g. a flush touchpad or button edge) the pixel is blended
+    // with its four neighbours, softening the stair steps.
     void smoothEdges() {
         smoothed.assign(pixels.begin(), pixels.end());
         constexpr float Jump = 0.02f;
+        constexpr int Contrast = 14;  // Brightness difference (0-255) that counts as an edge.
+        auto luma = [](Uint32 c) {
+            return static_cast<int>((((c >> 16) & 0xFF) * 2 + ((c >> 8) & 0xFF) * 5 + (c & 0xFF)) >> 3);
+        };
         for (int y = 1; y < ImageHeight - 1; ++y) {
             for (int x = 1; x < ImageWidth - 1; ++x) {
                 const std::size_t i = static_cast<std::size_t>(y) * ImageWidth + x;
                 const float d = depth[i];
-                if (std::abs(d - depth[i - 1]) < Jump && std::abs(d - depth[i + 1]) < Jump &&
-                    std::abs(d - depth[i - ImageWidth]) < Jump && std::abs(d - depth[i + ImageWidth]) < Jump)
-                    continue;
+                const bool depthEdge = std::abs(d - depth[i - 1]) >= Jump || std::abs(d - depth[i + 1]) >= Jump ||
+                                       std::abs(d - depth[i - ImageWidth]) >= Jump ||
+                                       std::abs(d - depth[i + ImageWidth]) >= Jump;
+                if (!depthEdge) {
+                    const int l = luma(pixels[i]);
+                    if (std::abs(l - luma(pixels[i - 1])) < Contrast && std::abs(l - luma(pixels[i + 1])) < Contrast &&
+                        std::abs(l - luma(pixels[i - ImageWidth])) < Contrast &&
+                        std::abs(l - luma(pixels[i + ImageWidth])) < Contrast)
+                        continue;
+                }
                 const Uint32 around[5] = {pixels[i], pixels[i - 1], pixels[i + 1], pixels[i - ImageWidth],
                                           pixels[i + ImageWidth]};
                 Uint32 r = 0, g = 0, b = 0;
@@ -521,6 +630,45 @@ struct Controller3D::Impl {
             }
         }
         pixels.swap(smoothed);
+    }
+
+    // Bilinear scale from the raster size to the output size, in 8-bit fixed point.
+    void upscale() {
+        if (columns.empty()) {
+            auto table = [](int out, int in, std::vector<std::pair<int, int>>& entries) {
+                entries.resize(out);
+                for (int o = 0; o < out; ++o) {
+                    const float source = std::clamp((o + 0.5f) * in / out - 0.5f, 0.0f, in - 1.0f);
+                    const int first = std::min(static_cast<int>(source), in - 2);
+                    entries[o] = {first, static_cast<int>((source - first) * 256.0f)};
+                }
+            };
+            table(OutputWidth, ImageWidth, columns);
+            table(OutputHeight, ImageHeight, rows);
+            scaled.resize(static_cast<std::size_t>(OutputWidth) * OutputHeight);
+        }
+        auto lerp = [](Uint32 a, Uint32 b, Uint32 f) {
+            const Uint32 rb = (((a & 0xFF00FFu) * (256 - f) + (b & 0xFF00FFu) * f) >> 8) & 0xFF00FFu;
+            const Uint32 g = (((a & 0x00FF00u) * (256 - f) + (b & 0x00FF00u) * f) >> 8) & 0x00FF00u;
+            return 0xFF000000u | rb | g;
+        };
+        // Two passes: each source row is widened once, then output rows blend two widened rows.
+        widened.resize(static_cast<std::size_t>(OutputWidth) * ImageHeight);
+        for (int y = 0; y < ImageHeight; ++y) {
+            const Uint32* in = pixels.data() + static_cast<std::size_t>(y) * ImageWidth;
+            Uint32* out = widened.data() + static_cast<std::size_t>(y) * OutputWidth;
+            for (int x = 0; x < OutputWidth; ++x) {
+                const auto [sx, fx] = columns[x];
+                out[x] = lerp(in[sx], in[sx + 1], fx);
+            }
+        }
+        for (int y = 0; y < OutputHeight; ++y) {
+            const auto [sy, fy] = rows[y];
+            const Uint32* top = widened.data() + static_cast<std::size_t>(sy) * OutputWidth;
+            const Uint32* bottom = top + OutputWidth;
+            Uint32* out = scaled.data() + static_cast<std::size_t>(y) * OutputWidth;
+            for (int x = 0; x < OutputWidth; ++x) out[x] = lerp(top[x], bottom[x], fy);
+        }
     }
 
     bool render(const PadState& pad) {
@@ -577,7 +725,7 @@ struct Controller3D::Impl {
                 world[i] = p;
                 projected[i] = {ImageWidth * 0.5f + p.x * s, ImageHeight * 0.5f - dot(p, screenUp) * s, z};
             }
-            auto shade = [&](Vec3 p, Vec3 modelNormal) {
+            auto light = [&](Vec3 p, Vec3 modelNormal) {
                 Vec3 n = rotate(orientation, localRotation(pose, modelNormal));
                 const Vec3 view = normalized(camera - p);
                 float facing = dot(n, view);
@@ -593,9 +741,39 @@ struct Controller3D::Impl {
                 const float rim = edge * edge * edge;
                 const float diffuse = 0.24f + 0.78f * key + 0.22f * fill;
                 const float glow = 255.0f * finish.specular * highlight;
-                return Shade{color[0] * diffuse + glow + 70.0f * rim, color[1] * diffuse + glow + 95.0f * rim,
-                             color[2] * diffuse + glow + 125.0f * rim};
+                return Light{diffuse, glow + 70.0f * rim, glow + 95.0f * rim, glow + 125.0f * rim, 0, 0};
             };
+            auto shade = [&](Vec3 p, Vec3 modelNormal) {
+                const Light l = light(p, modelNormal);
+                return Shade{color[0] * l.diffuse + l.r, color[1] * l.diffuse + l.g, color[2] * l.diffuse + l.b};
+            };
+            const Symbol symbol = symbolFor(mesh.name);
+            if (symbol != Symbol::None) {
+                // Pressing lights the symbol up and lifts the cap slightly.
+                std::array<float, 3> ink = symbolColor(symbol);
+                std::array<float, 3> cap{static_cast<float>(base[0]), static_cast<float>(base[1]),
+                                         static_cast<float>(base[2])};
+                if (pressed) {
+                    for (auto& c : ink) c = std::min(255.0f, c * 1.25f + 40.0f);
+                    for (auto& c : cap) c += 22.0f;
+                }
+                // Size of one screen pixel in cap units, from the cap's projected radius.
+                const float pixel = (cameraDistance - dot(rotate(orientation, mesh.position), cameraDirection)) /
+                                    (mesh.capRadius * focal);
+                for (std::size_t t = 0; t < mesh.triangles.size(); ++t) {
+                    const auto& triangle = mesh.triangles[t];
+                    Light corner[3];
+                    for (int k = 0; k < 3; ++k) {
+                        const Vec3 local = mesh.vertices[triangle[k]];
+                        corner[k] = light(world[triangle[k]], mesh.normals[t][k]);
+                        corner[k].u = (local.x - mesh.capX) / mesh.capRadius;
+                        corner[k].v = (mesh.capZ - local.z) / mesh.capRadius;  // Model +z points down.
+                    }
+                    drawSymbolTriangle(pixels, depth, projected[triangle[0]], projected[triangle[1]],
+                                       projected[triangle[2]], corner[0], corner[1], corner[2], cap, symbol, ink, pixel);
+                }
+                continue;
+            }
             for (std::size_t t = 0; t < mesh.triangles.size(); ++t) {
                 const auto& triangle = mesh.triangles[t];
                 const auto& normals = mesh.normals[t];
@@ -605,7 +783,8 @@ struct Controller3D::Impl {
             }
         }
         smoothEdges();
-        return SDL_UpdateTexture(texture, nullptr, pixels.data(), ImageWidth * static_cast<int>(sizeof(Uint32))) == 0;
+        upscale();
+        return SDL_UpdateTexture(texture, nullptr, scaled.data(), OutputWidth * static_cast<int>(sizeof(Uint32))) == 0;
     }
 };
 
@@ -617,7 +796,7 @@ bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory, SDL_
     impl->assetDirectory = assetDirectory;
     impl->format = SDL_AllocFormat(SDL_PIXELFORMAT_ARGB8888);
     impl->texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
-                                      ImageWidth, ImageHeight);
+                                      OutputWidth, OutputHeight);
     if (!impl->format || !impl->texture) {
         ds4Log("3D controller texture setup failed: %s", SDL_GetError());
         return false;
@@ -660,6 +839,18 @@ bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory, SDL_
             continue;
         }
         computeNormals(mesh);
+        if (symbolFor(mesh.name) != Symbol::None) {
+            float minX = mesh.vertices[0].x, maxX = minX, minZ = mesh.vertices[0].z, maxZ = minZ;
+            for (const auto& v : mesh.vertices) {
+                minX = std::min(minX, v.x);
+                maxX = std::max(maxX, v.x);
+                minZ = std::min(minZ, v.z);
+                maxZ = std::max(maxZ, v.z);
+            }
+            mesh.capX = (minX + maxX) * 0.5f;
+            mesh.capZ = (minZ + maxZ) * 0.5f;
+            mesh.capRadius = std::max(1e-4f, std::max(maxX - minX, maxZ - minZ) * 0.5f);
+        }
         impl->meshes.push_back(std::move(mesh));
     }
     if (impl->meshes.empty()) {
