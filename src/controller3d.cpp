@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -88,6 +89,8 @@ struct Mesh {
     std::string name;
     std::vector<Vec3> vertices;
     std::vector<std::array<int, 3>> triangles;
+    // Smoothed normal at each triangle corner, in model space (see computeNormals).
+    std::vector<std::array<Vec3, 3>> normals;
     Vec3 position{};
     float stickMax = 0.436332f;
     float triggerMax = 0.575959f;
@@ -128,6 +131,61 @@ bool loadObj(const std::string& path, Mesh& mesh) {
     }
     mesh.loaded = !mesh.vertices.empty() && !mesh.triangles.empty();
     return mesh.loaded;
+}
+
+// Smooth shading normals. Corners average the normals of the faces around the same position
+// (positions are welded, so split vertices at UV seams still blend), but only faces within
+// ~50 degrees of the corner's own face, so real edges stay sharp. Face windings in the model
+// are not consistent, so neighbour normals are flipped to agree before averaging.
+void computeNormals(Mesh& mesh) {
+    std::map<std::array<long long, 3>, int> weld;
+    std::vector<int> canonical(mesh.vertices.size());
+    for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
+        const Vec3 v = mesh.vertices[i];
+        const std::array<long long, 3> key{std::llround(v.x * 1e5), std::llround(v.y * 1e5), std::llround(v.z * 1e5)};
+        canonical[i] = weld.emplace(key, static_cast<int>(i)).first->second;
+    }
+    std::vector<Vec3> faceNormal(mesh.triangles.size());
+    std::vector<float> faceArea(mesh.triangles.size());
+    std::vector<std::vector<int>> facesAt(mesh.vertices.size());
+    for (std::size_t t = 0; t < mesh.triangles.size(); ++t) {
+        const auto& tri = mesh.triangles[t];
+        const Vec3 n = cross(mesh.vertices[tri[1]] - mesh.vertices[tri[0]], mesh.vertices[tri[2]] - mesh.vertices[tri[0]]);
+        faceArea[t] = std::sqrt(dot(n, n));
+        faceNormal[t] = normalized(n);
+        for (int corner : tri) facesAt[canonical[corner]].push_back(static_cast<int>(t));
+    }
+    constexpr float SmoothCosine = 0.64f;  // About 50 degrees.
+    mesh.normals.resize(mesh.triangles.size());
+    for (std::size_t t = 0; t < mesh.triangles.size(); ++t) {
+        for (int k = 0; k < 3; ++k) {
+            Vec3 sum{};
+            for (int f : facesAt[canonical[mesh.triangles[t][k]]]) {
+                Vec3 n = faceNormal[f];
+                float d = dot(n, faceNormal[t]);
+                if (d < 0) {
+                    n = n * -1.0f;
+                    d = -d;
+                }
+                if (d >= SmoothCosine) sum = sum + n * faceArea[f];
+            }
+            const Vec3 smooth = normalized(sum);
+            mesh.normals[t][k] = dot(smooth, smooth) > 0.5f ? smooth : faceNormal[t];
+        }
+    }
+}
+
+// Surface finish per part: how glossy it looks.
+struct Finish {
+    float specular;
+    float shininess;  // Power of two, applied by repeated squaring.
+};
+
+Finish finishFor(const std::string& name) {
+    if (name == "touchpad.obj") return {0.10f, 16};
+    if (name == "top_shell.obj" || name == "bottom_shell.obj" || name == "extra.obj") return {0.28f, 32};
+    if (name == "left_cap.obj" || name == "right_cap.obj") return {0.08f, 8};
+    return {0.45f, 64};  // Buttons, D-pad, rings, triggers, bumpers.
 }
 
 std::array<Uint8, 3> baseColor(const std::string& name) {
@@ -217,6 +275,22 @@ PartPose poseFor(const Mesh& mesh, const PadState& pad) {
     return pose;
 }
 
+Vec3 localRotation(const PartPose& pose, Vec3 p) {
+    if (pose.kind == PartPose::Stick) {
+        const float y = p.y * pose.cosA - p.z * pose.sinA;
+        const float z = p.y * pose.sinA + p.z * pose.cosA;
+        const float xRotated = p.x * pose.cosB - y * pose.sinB;
+        p.y = p.x * pose.sinB + y * pose.cosB;
+        p.x = xRotated;
+        p.z = z;
+    } else if (pose.kind == PartPose::Trigger) {
+        const float y = p.y * pose.cosA - p.z * pose.sinA;
+        p.z = p.y * pose.sinA + p.z * pose.cosA;
+        p.y = y;
+    }
+    return p;
+}
+
 Vec3 transformed(const PartPose& pose, Vec3 p, Quaternion orientation) {
     if (pose.kind == PartPose::Stick) {
         const float y = p.y * pose.cosA - p.z * pose.sinA;
@@ -233,9 +307,12 @@ Vec3 transformed(const PartPose& pose, Vec3 p, Quaternion orientation) {
     return rotate(orientation, p + pose.offset);
 }
 
-void drawTriangle(std::vector<Uint32>& pixels, std::vector<float>& depth,
-                  SDL_PixelFormat* format, ScreenPoint a, ScreenPoint b, ScreenPoint c,
-                  std::array<Uint8, 3> color, float intensity) {
+struct Shade {
+    float r, g, b;
+};
+
+void drawTriangle(std::vector<Uint32>& pixels, std::vector<float>& depth, ScreenPoint a, ScreenPoint b,
+                  ScreenPoint c, Shade ca, Shade cb, Shade cc) {
     const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
     if (std::abs(area) < 0.01f) return;
     const int minX = std::max(0, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))));
@@ -243,15 +320,16 @@ void drawTriangle(std::vector<Uint32>& pixels, std::vector<float>& depth,
     const int minY = std::max(0, static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))));
     const int maxY = std::min(ImageHeight - 1, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
     if (minX > maxX || minY > maxY) return;
-    const Uint8 r = static_cast<Uint8>(std::min(255.0f, color[0] * intensity));
-    const Uint8 g = static_cast<Uint8>(std::min(255.0f, color[1] * intensity));
-    const Uint8 blue = static_cast<Uint8>(std::min(255.0f, color[2] * intensity));
-    const Uint32 pixel = pack(format, r, g, blue);
     const float inverse = 1.0f / area;
-    // Barycentric weights are linear in x along a row: w(px) = base + step * px.
+    // Barycentric weights are linear in x along a row: w(px) = base + step * px. Depth and
+    // color are interpolated the same way.
     const float stepA = (b.y - c.y) * inverse;
     const float stepB = (c.y - a.y) * inverse;
-    const float stepZ = stepA * (a.depth - c.depth) + stepB * (b.depth - c.depth);
+    auto stepOf = [&](float va, float vb, float vc) { return stepA * (va - vc) + stepB * (vb - vc); };
+    const float stepZ = stepOf(a.depth, b.depth, c.depth);
+    const float stepR = stepOf(ca.r, cb.r, cc.r);
+    const float stepG = stepOf(ca.g, cb.g, cc.g);
+    const float stepBl = stepOf(ca.b, cb.b, cc.b);
     for (int y = minY; y <= maxY; ++y) {
         const float py = y + 0.5f;
         const float baseA = (b.x * (c.y - py) - (b.y - py) * c.x) * inverse;
@@ -277,13 +355,19 @@ void drawTriangle(std::vector<Uint32>& pixels, std::vector<float>& depth,
         const float px = x0 + 0.5f;
         float wa = baseA + stepA * px;
         float wb = baseB + stepB * px;
-        float z = c.depth + wa * (a.depth - c.depth) + wb * (b.depth - c.depth);
+        auto at = [&](float va, float vb, float vc) { return vc + wa * (va - vc) + wb * (vb - vc); };
+        float z = at(a.depth, b.depth, c.depth);
+        float r = at(ca.r, cb.r, cc.r);
+        float g = at(ca.g, cb.g, cc.g);
+        float bl = at(ca.b, cb.b, cc.b);
         auto index = static_cast<std::size_t>(y) * ImageWidth + x0;
-        for (int x = x0; x <= x1; ++x, wa += stepA, wb += stepB, z += stepZ, ++index) {
+        for (int x = x0; x <= x1;
+             ++x, wa += stepA, wb += stepB, z += stepZ, r += stepR, g += stepG, bl += stepBl, ++index) {
             if (wa < 0 || wb < 0 || 1.0f - wa - wb < 0) continue;
             if (z <= depth[index]) continue;
             depth[index] = z;
-            pixels[index] = pixel;
+            const auto channel = [](float v) { return static_cast<Uint32>(std::clamp(v, 0.0f, 255.0f)); };
+            pixels[index] = 0xFF000000u | (channel(r) << 16) | (channel(g) << 8) | channel(bl);
         }
     }
 }
@@ -297,6 +381,7 @@ struct Controller3D::Impl {
     std::vector<float> depth;
     std::vector<Vec3> world;
     std::vector<ScreenPoint> projected;
+    std::vector<Uint32> smoothed;
     SDL_Color background{0, 0, 0, 0};
     std::string assetDirectory;
     bool ready = false;
@@ -411,6 +496,33 @@ struct Controller3D::Impl {
         }
     }
 
+    // Cheap anti-aliasing: where the depth jumps between neighbours (silhouettes and part
+    // boundaries) the pixel is blended with its four neighbours, softening the stair steps.
+    void smoothEdges() {
+        smoothed.assign(pixels.begin(), pixels.end());
+        constexpr float Jump = 0.02f;
+        for (int y = 1; y < ImageHeight - 1; ++y) {
+            for (int x = 1; x < ImageWidth - 1; ++x) {
+                const std::size_t i = static_cast<std::size_t>(y) * ImageWidth + x;
+                const float d = depth[i];
+                if (std::abs(d - depth[i - 1]) < Jump && std::abs(d - depth[i + 1]) < Jump &&
+                    std::abs(d - depth[i - ImageWidth]) < Jump && std::abs(d - depth[i + ImageWidth]) < Jump)
+                    continue;
+                const Uint32 around[5] = {pixels[i], pixels[i - 1], pixels[i + 1], pixels[i - ImageWidth],
+                                          pixels[i + ImageWidth]};
+                Uint32 r = 0, g = 0, b = 0;
+                for (int k = 0; k < 5; ++k) {
+                    const Uint32 weight = k == 0 ? 4 : 1;
+                    r += ((around[k] >> 16) & 0xFF) * weight;
+                    g += ((around[k] >> 8) & 0xFF) * weight;
+                    b += (around[k] & 0xFF) * weight;
+                }
+                smoothed[i] = 0xFF000000u | ((r / 8) << 16) | ((g / 8) << 8) | (b / 8);
+            }
+        }
+        pixels.swap(smoothed);
+    }
+
     bool render(const PadState& pad) {
         if (!ready) return false;
         bool changed = !hasLastInput || pad.connected != lastInput.connected || pad.buttons != lastInput.buttons ||
@@ -435,8 +547,12 @@ struct Controller3D::Impl {
         const Vec3 cameraDirection = normalized({0.0f, 0.94f, 0.34f});
         const Vec3 screenUp = normalized({0.0f, 0.34f, -0.94f});
         constexpr float cameraDistance = 2.5f;
-        constexpr float focal = 925.0f;
-        const Vec3 light = normalized({-0.3f, 0.9f, 0.9f});
+        constexpr float focal = 925.0f * ImageWidth / 800.0f;
+        const Vec3 camera = cameraDirection * cameraDistance;
+        // Studio lighting: a key light from the upper left, a cool fill from the right and a
+        // rim term on surfaces turning away from the viewer.
+        const Vec3 keyLight = normalized({-0.45f, 0.8f, 0.55f});
+        const Vec3 fillLight = normalized({0.7f, 0.45f, -0.25f});
 
         for (const auto& mesh : meshes) {
             if (!mesh.loaded) continue;
@@ -449,6 +565,7 @@ struct Controller3D::Impl {
             if (pressed) {
                 for (auto& c : color) c = static_cast<Uint8>(std::min(255, c + 60));
             }
+            const Finish finish = finishFor(mesh.name);
             // Transform and project each vertex once, then rasterize the triangles.
             const PartPose pose = poseFor(mesh, pad);
             world.resize(mesh.vertices.size());
@@ -460,14 +577,34 @@ struct Controller3D::Impl {
                 world[i] = p;
                 projected[i] = {ImageWidth * 0.5f + p.x * s, ImageHeight * 0.5f - dot(p, screenUp) * s, z};
             }
-            for (const auto& triangle : mesh.triangles) {
-                const Vec3& p0 = world[triangle[0]];
-                const Vec3 normal = normalized(cross(world[triangle[1]] - p0, world[triangle[2]] - p0));
-                const float illumination = 0.35f + 0.65f * std::abs(dot(normal, light));
-                drawTriangle(pixels, depth, format, projected[triangle[0]], projected[triangle[1]],
-                             projected[triangle[2]], color, illumination);
+            auto shade = [&](Vec3 p, Vec3 modelNormal) {
+                Vec3 n = rotate(orientation, localRotation(pose, modelNormal));
+                const Vec3 view = normalized(camera - p);
+                float facing = dot(n, view);
+                if (facing < 0) {  // Two-sided: light the side that faces the camera.
+                    n = n * -1.0f;
+                    facing = -facing;
+                }
+                const float key = std::max(0.0f, dot(n, keyLight));
+                const float fill = std::max(0.0f, dot(n, fillLight));
+                float highlight = std::max(0.0f, dot(n, normalized(keyLight + view)));
+                for (float power = 1; power < finish.shininess; power *= 2) highlight *= highlight;
+                const float edge = 1.0f - facing;
+                const float rim = edge * edge * edge;
+                const float diffuse = 0.24f + 0.78f * key + 0.22f * fill;
+                const float glow = 255.0f * finish.specular * highlight;
+                return Shade{color[0] * diffuse + glow + 70.0f * rim, color[1] * diffuse + glow + 95.0f * rim,
+                             color[2] * diffuse + glow + 125.0f * rim};
+            };
+            for (std::size_t t = 0; t < mesh.triangles.size(); ++t) {
+                const auto& triangle = mesh.triangles[t];
+                const auto& normals = mesh.normals[t];
+                drawTriangle(pixels, depth, projected[triangle[0]], projected[triangle[1]], projected[triangle[2]],
+                             shade(world[triangle[0]], normals[0]), shade(world[triangle[1]], normals[1]),
+                             shade(world[triangle[2]], normals[2]));
             }
         }
+        smoothEdges();
         return SDL_UpdateTexture(texture, nullptr, pixels.data(), ImageWidth * static_cast<int>(sizeof(Uint32))) == 0;
     }
 };
@@ -522,6 +659,7 @@ bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory, SDL_
             ds4Log("3D controller mesh missing or invalid: %s", file);
             continue;
         }
+        computeNormals(mesh);
         impl->meshes.push_back(std::move(mesh));
     }
     if (impl->meshes.empty()) {
