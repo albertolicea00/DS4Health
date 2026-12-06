@@ -75,10 +75,10 @@ volatile std::sig_atomic_t quitSignal = 0;
 
 void onQuitSignal(int signal) {
     quitSignal = signal;
-    ds4LogRaw(signal == SIGTERM ? "signal: SIGTERM received; leaving main loop"
-              : signal == SIGINT ? "signal: SIGINT received; leaving main loop"
-              : signal == SIGHUP ? "signal: SIGHUP received; leaving main loop"
-                                 : "signal: quit signal received; leaving main loop");
+    ds4LogRaw(signal == SIGTERM ? "signal: SIGTERM received"
+              : signal == SIGINT ? "signal: SIGINT received"
+              : signal == SIGHUP ? "signal: SIGHUP received"
+                                 : "signal: quit signal received");
 }
 
 void onFatalSignal(int signal) {
@@ -315,6 +315,9 @@ int run() {
             const auto frameTime = frequency / 60;
             auto deadline = SDL_GetPerformanceCounter();
 #endif
+#ifdef DS4_PS4
+            bool quitLogged = false;
+#endif
             ds4Log("entering main loop");
             while (running) {
                 ++frame;
@@ -346,10 +349,20 @@ int run() {
                     if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT)
                         clickedTab = tabAt(ui, tab, event.button.x, event.button.y);
                 }
+#ifdef DS4_PS4
+                // On PS4 the system is already ending the process. Tearing SDL down and returning
+                // from main is reported by other OpenOrbis apps to end in CE-34878-0, so the signal
+                // is only recorded and the system finishes the close.
+                if (quitSignal && !quitLogged) {
+                    ds4Log("quit signal %d received; leaving the close to the system", static_cast<int>(quitSignal));
+                    quitLogged = true;
+                }
+#else
                 if (quitSignal) {
                     ds4Log("quit signal %d handled; leaving main loop", static_cast<int>(quitSignal));
                     running = false;
                 }
+#endif
                 if (!running) {
                     ds4Log("main loop exit requested at frame %llu", frame);
                     break;
