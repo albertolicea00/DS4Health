@@ -374,6 +374,7 @@ int run() {
             int previousSlot = 0;
             int testedSlot = 0;
             unsigned previousActions = 0;
+            bool outputHeld = false;  // L1 + R1 vibration and melody run while the buttons stay down
             bool loggedConnected = false;
             int loggedSlot = 0;
             bool running = true;
@@ -561,7 +562,13 @@ int run() {
                     log.add(now, "Test", "restarted", theme::Amber);
                     ds4Log("test restarted");
                 }
+                if (outputHeld && !(combos & OutputTest)) {
+                    pad.stopHold(now);
+                    outputHeld = false;
+                    ds4Log("output test: buttons released");
+                }
                 if (s.connected && (actions & OutputTest)) {
+                    outputHeld = (combos & OutputTest) != 0;
                     output.lightIndex = (output.lightIndex + 1) % static_cast<int>(LightColors.size());
                     output.led = pad.light(LightColors[output.lightIndex]);
                     output.rumble = pad.rumble(now);

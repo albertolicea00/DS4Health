@@ -330,6 +330,8 @@ Output Pad::light(SDL_Color color) {
     return Output::Accepted;
 }
 
+constexpr Uint32 HoldLimitMs = 30000;
+
 Output Pad::rumble(Uint32 now) {
     if (handle < 0 || !wasConnected) return Output::Unavailable;
     const OrbisPadVibeParam value{140, 165};
@@ -337,8 +339,14 @@ Output Pad::rumble(Uint32 now) {
     ds4Log("pad: start vibration -> 0x%08x", static_cast<unsigned>(r));
     if (r != 0) return Output::Failed;
     buzzing = true;
-    stopAt = now + 230;
+    holdStart = now;
+    stopAt = now + HoldLimitMs;  // Ends sooner via stopHold() when the buttons are released.
     return Output::Accepted;
+}
+
+void Pad::stopHold(Uint32 now) {
+    if (buzzing) stopAt = std::max(now, holdStart + 230);
+    toneStop = true;
 }
 
 Output Pad::speaker() {
@@ -370,24 +378,44 @@ Output Pad::speaker() {
     const int port = speakerPort;
     toneStop = false;
     toneThread = std::thread([this, port] {
+        // Minuet in G (Petzold), public domain: MIDI note, length in units; 0 is a rest.
+        struct Note { int midi, units; };
+        static constexpr Note Minuet[] = {
+            {74, 2}, {67, 1}, {69, 1}, {71, 1}, {72, 1}, {74, 2}, {67, 2}, {67, 2},
+            {76, 2}, {72, 1}, {74, 1}, {76, 1}, {78, 1}, {79, 2}, {67, 2}, {67, 2},
+            {72, 2}, {74, 1}, {72, 1}, {71, 1}, {69, 1}, {71, 2}, {72, 1}, {71, 1}, {69, 1}, {67, 1},
+            {66, 2}, {67, 1}, {69, 1}, {71, 1}, {67, 1}, {71, 4}, {0, 2}};
+        constexpr int NoteCount = static_cast<int>(sizeof(Minuet) / sizeof(Minuet[0]));
         constexpr float TwoPi = 6.2831853f;
         constexpr int Rate = 48000;
-        constexpr int Total = Rate * 11 / 10;   // 1.1 s: 440 Hz then 660 Hz
-        constexpr int Fade = Rate / 100;        // 10 ms in and out of each note
+        constexpr int Unit = Rate * 16 / 100;          // 0.16 s
+        constexpr int MaxGrains = Rate * 30 / Grain;   // never longer than 30 s
         int16_t buffer[Grain];
         int errors = 0;
         int firstError = 0;
-        for (int start = 0; start < Total && !toneStop; start += Grain) {
+        int note = 0, pos = 0;
+        for (int grain = 0; grain < MaxGrains; ++grain) {
+            // Released: stop, but let the first note finish so a quick tap is still audible.
+            if (toneStop && (note > 0 || grain > 0)) break;
             for (int i = 0; i < Grain; ++i) {
-                const int n = start + i;
-                const bool second = n >= Total / 2;
-                const int local = second ? n - Total / 2 : n;
-                const int length = second ? Total - Total / 2 : Total / 2;
-                const float hz = second ? 660.0f : 440.0f;
-                float gain = 0.2f;
-                if (local < Fade) gain *= static_cast<float>(local) / Fade;
-                if (length - local < Fade) gain *= static_cast<float>(length - local) / Fade;
-                buffer[i] = n < Total ? static_cast<int16_t>(32767.0f * gain * std::sin(TwoPi * hz * local / Rate)) : 0;
+                const Note& n = Minuet[note];
+                const int length = n.units * Unit;
+                float v = 0;
+                if (n.midi > 0) {
+                    const float hz = 440.0f * std::pow(2.0f, (n.midi - 69) / 12.0f);
+                    const float t = static_cast<float>(pos) / Rate;
+                    const float phase = std::fmod(t * hz, 1.0f);
+                    const float tri = 4.0f * std::fabs(phase - 0.5f) - 1.0f;
+                    float gain = 0.35f * (0.55f + 0.45f * std::exp(-2.2f * pos / length));
+                    gain *= std::min(1.0f, pos / (Rate * 0.008f));
+                    gain *= std::min(1.0f, (length - pos) / (Rate * 0.06f));
+                    v = gain * (0.75f * tri + 0.25f * std::sin(TwoPi * 2 * hz * t));
+                }
+                buffer[i] = static_cast<int16_t>(32767.0f * v);
+                if (++pos >= length) {
+                    pos = 0;
+                    note = (note + 1) % NoteCount;
+                }
             }
             const int out = sceAudioOutOutput(port, buffer);
             if (out < 0 && errors++ == 0) firstError = out;
@@ -509,6 +537,7 @@ Output Pad::light(SDL_Color color) {
 }
 
 Output Pad::speaker() { return Output::Unavailable; }
+void Pad::stopHold(Uint32) {}
 
 Output Pad::rumble(Uint32) {
     if (!controller || !SDL_GameControllerHasRumble(controller)) return Output::Unavailable;

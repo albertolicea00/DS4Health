@@ -592,11 +592,11 @@ void outputPanel(Screen& ui, const ViewState& v, Box b) {
     ui.text(bx + bw, y, led.first, style(21, led.second, true, Align::Right));
     y += fh + 12;
     ui.text(bx, y, "Rumble", style(21, theme::White));
-    auto rumble = result(v.output.rumble, "Sent · 230 ms");
+    auto rumble = result(v.output.rumble, "Sent");
     ui.text(bx + bw, y, rumble.first, style(21, rumble.second, true, Align::Right));
     y += fh + 12;
     ui.text(bx, y, "Speaker", style(21, theme::White));
-    auto speaker = result(v.output.speaker, "Sent · 1.1 s");
+    auto speaker = result(v.output.speaker, "Sent · Minuet");
     ui.text(bx + bw, y, speaker.first, style(21, speaker.second, true, Align::Right));
     y += fh + 12;
     ui.paragraph(bx, y, bw, OutputNote, style(17, theme::Muted), ui.fontHeight(17));

@@ -85,6 +85,9 @@ public:
     Output rumble(Uint32 now);
     // Plays a short two-note tone on the controller speaker (PS4 only; Unavailable elsewhere).
     Output speaker();
+    // Ends a vibration and melody started by rumble()/speaker() once the buttons are released. A
+    // quick tap still gets a full 230 ms pulse and the first note. Both also stop on their own after 30 s.
+    void stopHold(Uint32 now);
     void stopOutputs();
     // Closes the pad handle; the next read() opens it again.
     void release() {
@@ -119,6 +122,7 @@ private:
     int lastReadError = 0;
     Uint32 statsAt = 0;
     PadState info{};
+    Uint32 holdStart = 0;
     std::thread toneThread;
     std::atomic<bool> toneStop{false};
     void stopTone();
