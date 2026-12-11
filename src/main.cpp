@@ -116,7 +116,7 @@ void watchdogLoop() {
     }
 }
 
-std::string hexBytes(const unsigned char* data, int count) {
+[[maybe_unused]] std::string hexBytes(const unsigned char* data, int count) {
     static const char digits[] = "0123456789abcdef";
     std::string out;
     for (int i = 0; i < count; ++i) {
@@ -359,6 +359,9 @@ int run() {
             InputLog log;
             OutputState output;
             int tab = TabLive;
+#ifndef DS4_PS4
+            if (const char* start = std::getenv("DS4_TAB")) tab = std::clamp(std::atoi(start), 0, TabCount - 1);  // preview only
+#endif
             SaveState saved = SaveState::None;
             int previousSlot = 0;
             int testedSlot = 0;

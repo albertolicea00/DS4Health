@@ -219,9 +219,12 @@ const Hint& exitHint() {
 }
 const std::vector<Hint>& bottomHints() {
     static const std::vector<Hint> hints{{{L1Key, PlusKey, R1Key}, "Lightbar & rumble"},
-                                         {{OptionsKey, PlusKey, {Key::Square}}, "Recenter 3D"},
-                                         {{OptionsKey, PlusKey, {Key::Triangle}}, "Next controller"}};
+                                         {{OptionsKey, PlusKey, {Key::Square}}, "Recenter 3D"}};
     return hints;
+}
+const Hint& nextControllerHint() {
+    static const Hint hint{{OptionsKey, PlusKey, {Key::Triangle}}, "Next controller"};
+    return hint;
 }
 #else
 const std::vector<Hint>& topHints() {
@@ -234,9 +237,12 @@ const Hint& exitHint() {
 }
 const std::vector<Hint>& bottomHints() {
     static const std::vector<Hint> hints{{{{Key::Chip, "Space"}}, "Lightbar & rumble"},
-                                         {{{Key::Chip, "C"}}, "Recenter 3D"},
-                                         {{{Key::Chip, "Tab"}}, "Next controller"}};
+                                         {{{Key::Chip, "C"}}, "Recenter 3D"}};
     return hints;
+}
+const Hint& nextControllerHint() {
+    static const Hint hint{{{Key::Chip, "Tab"}}, "Next controller"};
+    return hint;
 }
 #endif
 
@@ -287,9 +293,13 @@ void header(Screen& ui, const ViewState& v) {
 void footer(Screen& ui) {
     const int cy = CanvasHeight - 34 - ui.fontHeight(21) / 2;
     drawHintRow(ui, PageLeft, cy, bottomHints(), true);
-    // Exit sits alone in the bottom-right corner.
+    // Bottom-right corner, on every screen: Next controller first, then Exit in the corner.
+    const Hint& next = nextControllerHint();
     const Hint& exit = exitHint();
-    drawHint(ui, PageRight - drawHint(ui, 0, cy, exit, false), cy, exit, true);
+    const int exitWidth = drawHint(ui, 0, cy, exit, false);
+    const int nextWidth = drawHint(ui, 0, cy, next, false);
+    drawHint(ui, PageRight - exitWidth - HintGap - nextWidth, cy, next, true);
+    drawHint(ui, PageRight - exitWidth, cy, exit, true);
 }
 
 // ---------- Live ----------
