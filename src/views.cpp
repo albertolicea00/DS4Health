@@ -55,7 +55,14 @@ int headHeight(Screen& ui) { return 24 + ui.fontHeight(19); }
 // opacity below 255 lets whatever was drawn behind (the 3D controller) show through the card.
 int panel(Screen& ui, Box b, const std::string& title, Uint8 opacity = 255) {
     ui.fill(b.x, b.y, b.w, b.h, opacity == 255 ? theme::Panel : withAlpha(theme::Panel, opacity));
-    ui.frame(b.x, b.y, b.w, b.h, theme::PanelLine);
+    if (opacity == 255) {
+        ui.frame(b.x, b.y, b.w, b.h, theme::PanelLine);
+    } else {
+        // Translucent cards (Live inputs) are open at the bottom, so the model shows through.
+        ui.hline(b.x, b.x + b.w - 1, b.y, theme::PanelLine);
+        ui.vline(b.x, b.y, b.y + b.h - 1, theme::PanelLine);
+        ui.vline(b.x + b.w - 1, b.y, b.y + b.h - 1, theme::PanelLine);
+    }
     const int hh = headHeight(ui);
     ui.text(b.x + 19, b.y + 13, upper(title), style(19, theme::Muted, false, Align::Left, HeadSpacing));
     ui.hline(b.x + 1, b.x + b.w - 2, b.y + 1 + hh, theme::PanelLine);
@@ -328,12 +335,14 @@ void live(Screen& ui, const ViewState& v) {
     const int timeWidth = ui.measure("00:00.000", 20);
     const int keyX = x0 + timeWidth + 16;
     const int valueX = keyX + 150 + 16;
-    const auto& lines = v.log.lines();
-    const int count = static_cast<int>(lines.size());
+    const auto& allLines = v.log.lines();
+    // Only the newest lines that fit above the prompt.
+    const int room = std::max(0, (b.y + b.h - 1 - 12 - (bodyTop + 12)) / LineHeight - 1);
+    const int first = std::max(0, static_cast<int>(allLines.size()) - room);
+    const int count = static_cast<int>(allLines.size()) - first;
     int y = b.y + b.h - 1 - 12 - LineHeight * (count + 1);
-    y = std::max(y, bodyTop + 12);
     for (int i = 0; i < count; ++i, y += LineHeight) {
-        const auto& line = lines[i];
+        const auto& line = allLines[static_cast<std::size_t>(first + i)];
         const auto alpha = static_cast<Uint8>(255 * (0.25f + 0.75f * (i + 1) / count));
         ui.text(x0, y + offset, formatClock(line.at), style(20, theme::Dim, false, Align::Left, 0, alpha));
         ui.text(keyX, y + offset, line.key, style(20, line.keyColor, false, Align::Left, 0, alpha));
