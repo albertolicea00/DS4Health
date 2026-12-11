@@ -755,16 +755,17 @@ struct Controller3D::Impl {
                         std::abs(l - luma(pixels[i + ImageWidth])) < Contrast)
                         continue;
                 }
-                const Uint32 around[5] = {pixels[i], pixels[i - 1], pixels[i + 1], pixels[i - ImageWidth],
-                                          pixels[i + ImageWidth]};
+                const Uint32 around[9] = {pixels[i], pixels[i - 1], pixels[i + 1], pixels[i - ImageWidth],
+                                          pixels[i + ImageWidth], pixels[i - ImageWidth - 1], pixels[i - ImageWidth + 1],
+                                          pixels[i + ImageWidth - 1], pixels[i + ImageWidth + 1]};
+                static constexpr Uint32 weights[9] = {4, 2, 2, 2, 2, 1, 1, 1, 1};
                 Uint32 r = 0, g = 0, b = 0;
-                for (int k = 0; k < 5; ++k) {
-                    const Uint32 weight = k == 0 ? 4 : 1;
-                    r += ((around[k] >> 16) & 0xFF) * weight;
-                    g += ((around[k] >> 8) & 0xFF) * weight;
-                    b += (around[k] & 0xFF) * weight;
+                for (int k = 0; k < 9; ++k) {
+                    r += ((around[k] >> 16) & 0xFF) * weights[k];
+                    g += ((around[k] >> 8) & 0xFF) * weights[k];
+                    b += (around[k] & 0xFF) * weights[k];
                 }
-                smoothed[i] = 0xFF000000u | ((r / 8) << 16) | ((g / 8) << 8) | (b / 8);
+                smoothed[i] = 0xFF000000u | ((r / 16) << 16) | ((g / 16) << 8) | (b / 16);
             }
         }
         for (int y = win.y0; y < win.y1; ++y) {
@@ -1057,9 +1058,9 @@ bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory, SDL_
         std::vector<Mesh*> shells;
         for (Mesh& mesh : impl->meshes)
             if (mesh.name == "top_shell.obj" || mesh.name == "bottom_shell.obj") shells.push_back(&mesh);
-        if (!shells.empty()) roundGrips(shells, 10, 0.12f);
+        if (!shells.empty()) roundGrips(shells, 30, 0.13f);
         for (Mesh* mesh : shells) {
-            subdivide(*mesh, 0.85f);
+            subdivide(*mesh, 0.5f);
             computeNormals(*mesh);
         }
     }
