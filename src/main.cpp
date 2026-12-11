@@ -65,13 +65,13 @@ unsigned comboActions(const PadState& s) {
     if (held(s, Options)) {
         if (held(s, L1)) actions |= PrevTab;
         if (held(s, R1)) actions |= NextTab;
-        if (held(s, Square)) actions |= Recenter;
         if (held(s, Triangle)) actions |= NextSlot;
         if (held(s, Cross)) actions |= Restart;
         if (held(s, Circle)) actions |= Exit;
     } else if (held(s, L1) && held(s, R1)) {
         actions |= OutputTest;
     }
+    if (held(s, L3) && held(s, R3)) actions |= Recenter;
     return actions;
 }
 

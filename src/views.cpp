@@ -219,7 +219,7 @@ const Hint& exitHint() {
 }
 const std::vector<Hint>& bottomHints() {
     static const std::vector<Hint> hints{{{L1Key, PlusKey, R1Key}, "Lightbar & rumble"},
-                                         {{OptionsKey, PlusKey, {Key::Square}}, "Recenter 3D"}};
+                                         {{{Key::Chip, "L3"}, PlusKey, {Key::Chip, "R3"}}, "Recenter 3D"}};
     return hints;
 }
 const Hint& nextControllerHint() {

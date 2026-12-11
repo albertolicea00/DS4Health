@@ -15,7 +15,7 @@ The 1080p interface has four tabs:
 | --- | --- |
 | **Options + L1 / R1** | Previous or next tab. |
 | **L1 + R1** | Cycle lightbar colors and pulse rumble for about 230 ms. |
-| **Options + Square** | Recenter the 3D controller. |
+| **L3 + R3** | Recenter the 3D controller. |
 | **Options + Triangle** | Select the next connected signed-in user slot. |
 | **Options + Cross** | Restart the test. |
 | **Options + Circle** | Close the app. Pressing the PS button also closes it after a second in the background, because the system would otherwise hang the console while ending it. |

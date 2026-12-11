@@ -344,11 +344,11 @@ PartPose poseFor(const Mesh& mesh, const PadState& pad) {
     } else if (mesh.name == "left_trigger.obj" || mesh.name == "right_trigger.obj") {
         const int i = mesh.name == "left_trigger.obj" ? 0 : 1;
         const float pull = pad.connected ? pad.triggers[i] / 255.0f : 0.0f;
-        const float a = pull * mesh.triggerMax;
+        const float a = -pull * mesh.triggerMax;  // Negative: the trigger swings back, not forward.
         pose.kind = PartPose::Trigger;
         pose.cosA = std::cos(a);
         pose.sinA = std::sin(a);
-        pose.offset.y += pull * 0.008f;
+        pose.offset.y -= pull * 0.008f;
     } else if (mesh.name == "touch_point1.obj" || mesh.name == "touch_point2.obj") {
         const int i = mesh.name == "touch_point1.obj" ? 0 : 1;
         if (pad.fingers[i].active) {
@@ -361,7 +361,7 @@ PartPose poseFor(const Mesh& mesh, const PadState& pad) {
             }
 #endif
             pose.offset.x += (std::clamp(nx, 0.0f, 1.0f) - 0.5f) * 0.59f;
-            pose.offset.z -= (std::clamp(ny, 0.0f, 1.0f) - 0.5f) * 0.24f;
+            pose.offset.z += (std::clamp(ny, 0.0f, 1.0f) - 0.5f) * 0.24f;  // Screen-up is -z, so finger up (small y) moves up.
         }
     }
     if (buttonPressed(pad, mesh.name)) pose.offset.y -= 0.012f;
