@@ -100,8 +100,10 @@ Quaternion fromAngularVelocity(Vec3 angular, float seconds) {
 }
 
 Vec3 sensorToModel(Vec3 value) {
-    // DS4 sensor axes are X across the grips, Y along the shell and Z through the face.
-    return {value.x, value.z, -value.y};
+    // DS4 sensor axes: X across the grips (pitch), Y up through the face (yaw) and Z along the shell
+    // toward the player (roll). The model uses the same axes, so nothing to convert. Treating Z as
+    // "up" instead swapped yaw and roll.
+    return value;
 }
 
 struct Mesh {
@@ -553,10 +555,10 @@ struct Controller3D::Impl {
                 hasAttitudeReference = true;
             }
             const Quaternion sensorDelta = multiply(attitude, conjugate(attitudeReference));
-            constexpr float HalfSqrt2 = 0.70710678118f;
-            const Quaternion sensorToModelRotation{HalfSqrt2, -HalfSqrt2, 0, 0};
-            orientation = normalizeQuaternion(multiply(
-                multiply(sensorToModelRotation, sensorDelta), conjugate(sensorToModelRotation)));
+            // The attitude uses the same axes as the model (x right, y up, z toward the player), so the
+            // delta applies as it is. An earlier extra 90 degree turn about x swapped yaw and roll:
+            // tilting the pad sideways spun the model about the vertical axis.
+            orientation = normalizeQuaternion(sensorDelta);
             lastMotionCounter = SDL_GetPerformanceCounter();
             return;
         }
@@ -989,6 +991,18 @@ bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory, SDL_
 }
 
 void Controller3D::update(const PadState& pad) { impl->updateOrientation(pad); }
+
+void Controller3D::angles(float& pitch, float& yaw, float& roll) const {
+    const Quaternion& q = impl->orientation;
+    // Rotation matrix entries of R = Ry(yaw) * Rx(pitch) * Rz(roll).
+    const float m02 = 2 * (q.x * q.z + q.w * q.y), m22 = 1 - 2 * (q.x * q.x + q.y * q.y);
+    const float m10 = 2 * (q.x * q.y + q.w * q.z), m11 = 1 - 2 * (q.x * q.x + q.z * q.z);
+    const float m12 = 2 * (q.y * q.z - q.w * q.x);
+    constexpr float Degrees = 180.0f / Pi;
+    pitch = std::asin(std::clamp(-m12, -1.0f, 1.0f)) * Degrees;
+    yaw = std::atan2(m02, m22) * Degrees;
+    roll = -std::atan2(m10, m11) * Degrees;
+}
 
 void Controller3D::setLight(SDL_Color color) {
     impl->customLight = true;

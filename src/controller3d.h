@@ -23,6 +23,9 @@ public:
     // is set the lightbar shows the controller's default player color; with no controller it is off.
     void setLight(SDL_Color color);
     void clearLight();
+    // Current attitude of the model in degrees, relative to the last recenter. Pitch is positive
+    // nose up, yaw positive turning left, roll positive right side down.
+    void angles(float& pitch, float& yaw, float& roll) const;
     void draw(SDL_Renderer* renderer, const PadState& pad, int x, int y, int width, int height);
 
 private:
