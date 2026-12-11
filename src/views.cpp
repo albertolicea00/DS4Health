@@ -632,15 +632,29 @@ void deviceTest(Screen& ui, const ViewState& v) {
 // ---------- Report ----------
 
 void report(Screen& ui, const ViewState& v) {
-    // Device information
-    const Box info{PageLeft, Top, 440, ContentHeight};
-    int y = panel(ui, info, "Device information");
-    headRight(ui, info, v.pad.connected ? format("slot %d", v.pad.slot) : "no pad", theme::Muted);
-    const int ix = info.x + 19, iw = info.w - 38;
-    y += subhead(ui, ix, y, "Controller", theme::Blue, 12, 2);
-    for (const auto& row : controllerRows(v.pad)) y += metric(ui, ix, y, iw, row.label, row.value, row.color, 19, 7);
-    y += subhead(ui, ix, y, "Console", theme::Purple, 12, 2);
-    for (const auto& row : v.system.console()) y += metric(ui, ix, y, iw, row.label, row.value, row.color, 19, 7);
+    // Device information: the controller and the console each get their own card, stacked in the
+    // first column. Row padding shrinks if both lists would not fit the column.
+    const auto controller = controllerRows(v.pad);
+    const auto console = v.system.console();
+    const int gap = 24;
+    const int fh19 = ui.fontHeight(19);
+    const int chrome = 2 + headHeight(ui) + 8 + 14;  // title bar, top and bottom breathing room
+    const int rowCount = static_cast<int>(controller.size() + console.size());
+    int rowPad = 7;
+    while (rowPad > 3 && 2 * chrome + gap + rowCount * (2 * rowPad + fh19 + 1) > ContentHeight) --rowPad;
+    const int infoRowH = 2 * rowPad + fh19 + 1;
+    const int controllerH = chrome + static_cast<int>(controller.size()) * infoRowH;
+    const int consoleH = ContentHeight - controllerH - gap;
+
+    const Box controllerBox{PageLeft, Top, 440, controllerH};
+    int y = panel(ui, controllerBox, "Controller") + 8;
+    headRight(ui, controllerBox, v.pad.connected ? format("slot %d", v.pad.slot) : "no pad", theme::Muted);
+    const int ix = PageLeft + 19, iw = 440 - 38;
+    for (const auto& row : controller) y += metric(ui, ix, y, iw, row.label, row.value, row.color, 19, rowPad);
+
+    const Box consoleBox{PageLeft, Top + controllerH + gap, 440, consoleH};
+    y = panel(ui, consoleBox, "Console") + 8;
+    for (const auto& row : console) y += metric(ui, ix, y, iw, row.label, row.value, row.color, 19, rowPad);
 
     // Result
     const Box result{PageLeft + 440 + 24, Top, 440, ContentHeight};
