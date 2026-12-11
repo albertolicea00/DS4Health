@@ -9,6 +9,20 @@ The 1080p interface has four tabs:
 - **Report.** Controller and console information, an overall verdict, and a table of every check. Opening the tab saves the report to `/data/DS4Health/report.txt` (the IP address is shown on screen but not saved).
 - **About.** Version, project link with a QR code, and credits.
 
+## Screenshots
+
+The screenshots use sample data from a desktop preview, not a real controller.
+
+<p align="center">
+  <img src="screenshots/live-1.png" width="49%" alt="Live tab, controller tilted to the right">
+  <img src="screenshots/live-2.png" width="49%" alt="Live tab, controller turned to the left">
+</p>
+<p align="center">
+  <img src="screenshots/device-test.png" width="32%" alt="Device test tab">
+  <img src="screenshots/report.png" width="32%" alt="Report tab">
+  <img src="screenshots/about.png" width="32%" alt="About tab">
+</p>
+
 ## Controls
 
 | Input | Action |

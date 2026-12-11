@@ -59,6 +59,66 @@ std::string actionNames(unsigned actions) {
 }
 
 // Controller shortcuts. Options acts as a modifier so plain presses stay free for testing.
+#ifndef DS4_PS4
+// Desktop preview only (DS4_MOCK=1): a scripted controller so screenshots have data. Buttons are
+// pressed one after another, the sticks trace circles, the triggers pump, a finger sweeps the
+// touchpad and the controller slowly rolls around, all as a function of the frame number.
+PadState mockPad(unsigned long long frame) {
+    const float t = static_cast<float>(frame);
+    PadState s;
+    s.connected = true;
+    s.slot = 1;
+    s.name = "Wireless Controller";
+    s.transport = "Bluetooth";
+    s.charging = "Not charging";
+    s.battery = SDL_JOYSTICK_POWER_MEDIUM;
+    s.vendor = 0x054C;
+    s.product = 0x09CC;
+    s.reportRate = 250;
+    s.stamp = frame;
+    s.available = ((1u << ButtonCount) - 1) & ~((1u << Share) | (1u << PS));
+    static constexpr Button order[] = {Cross, Circle, Square, Triangle, Up, Down, Left, Right,
+                                       L1, R1, L3, R3, Options, TouchClick};
+    if (frame >= 10) {
+        const std::size_t step = static_cast<std::size_t>((frame - 10) / 6);
+        if (step < std::size(order) && (frame - 10) % 6 < 4) s.buttons |= 1u << order[step];
+    }
+    auto stick = [&](Point& point, float angle, float reach) {
+        point.x = 128 + static_cast<int>(127.0f * reach * std::cos(angle));
+        point.y = 128 + static_cast<int>(127.0f * reach * std::sin(angle));
+    };
+    const float ramp = std::min(1.0f, t / 140.0f);
+    stick(s.sticks[0], t * 0.09f, 0.97f * ramp);
+    stick(s.sticks[1], -t * 0.07f + 1.0f, 0.95f * ramp);
+    s.triggers[0] = static_cast<int>(255.0f * std::max(0.0f, std::sin(t * 0.05f)));
+    s.triggers[1] = static_cast<int>(255.0f * std::max(0.0f, std::sin(t * 0.05f - 1.2f)));
+    s.touchWidth = 1920;
+    s.touchHeight = 942;
+    s.touch = true;
+    s.fingers[0] = {true, 0.5f + 0.44f * std::sin(t * 0.045f), 0.5f + 0.38f * std::sin(t * 0.071f)};  // 0..1 on the desktop
+    s.gyro = s.accel = true;
+    s.gyroUnit = "rad/s";
+    s.accelUnit = "m/s2";
+    s.acceleration = {0.3f * std::sin(t * 0.03f), 9.7f, 0.5f * std::cos(t * 0.02f)};
+    // Attitude: yaw, pitch and roll in turn, all zero at frame 0 (that first sample is the reference).
+    constexpr float Deg = 3.14159265f / 180.0f;
+    const float pitch = 25.0f * std::sin(t * 0.021f) * Deg, yaw = 40.0f * std::sin(t * 0.017f) * Deg,
+                roll = 30.0f * std::sin(t * 0.013f) * Deg;
+    using Q = std::array<float, 4>;  // x, y, z, w
+    auto axis = [](float x, float y, float z, float angle) {
+        const float h = angle * 0.5f, k = std::sin(h);
+        return Q{x * k, y * k, z * k, std::cos(h)};
+    };
+    auto mul = [](const Q& a, const Q& b) {
+        return Q{a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+                 a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]};
+    };
+    s.attitude = mul(mul(axis(0, 1, 0, yaw), axis(1, 0, 0, pitch)), axis(0, 0, 1, roll));
+    s.attitudeValid = true;
+    return s;
+}
+#endif
+
 unsigned comboActions(const PadState& s) {
     if (!s.connected) return 0;
     unsigned actions = 0;
@@ -510,7 +570,11 @@ int run() {
 #endif
                 if (trace) ds4Log("frame %llu: pad read", frame);
                 stage("frame: pad.read");
+#ifndef DS4_PS4
+                const auto s = std::getenv("DS4_MOCK") ? mockPad(frame) : pad.read(now);  // mock is preview only
+#else
                 const auto s = pad.read(now);
+#endif
                 if (s.connected != loggedConnected || (s.connected && s.slot != loggedSlot)) {
                     ds4Log("controller %s%s%s", s.connected ? "connected" : "disconnected",
                            s.connected ? "; slot " : "", s.connected ? std::to_string(s.slot).c_str() : "");
@@ -518,6 +582,13 @@ int run() {
                     loggedSlot = s.slot;
                 }
                 if (previousSlot != s.slot) output = {};
+#ifndef DS4_PS4
+                if (std::getenv("DS4_FAKE_OUTPUT") && frame == 3) {  // preview only: show the outputs as already sent
+                    output.lightIndex = 1;
+                    output.led = output.rumble = output.speaker = Output::Accepted;
+                    model.setLight(LightColors[1]);
+                }
+#endif
                 // A different controller restarts the test; a brief disconnect does not.
                 if (s.connected && s.slot != testedSlot) {
                     if (testedSlot != 0) {
@@ -605,7 +676,7 @@ int run() {
                 stage("frame: SDL_RenderPresent");
 #ifndef DS4_PS4
                 // Desktop preview only: DS4_SCREENSHOT=<file.bmp> saves frame 25 and quits.
-                if (const char* shot = std::getenv("DS4_SCREENSHOT"); shot && frame == 25) {
+                if (const char* shot = std::getenv("DS4_SCREENSHOT"); shot && frame == (std::getenv("DS4_SHOT_FRAME") ? static_cast<unsigned long long>(std::atoll(std::getenv("DS4_SHOT_FRAME"))) : 25ull)) {
                     int w = 0, h = 0;
                     SDL_GetRendererOutputSize(renderer, &w, &h);
                     if (SDL_Surface* capture = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888)) {
