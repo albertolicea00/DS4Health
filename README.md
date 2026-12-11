@@ -18,6 +18,7 @@ The 1080p interface has four tabs:
 | **Options + Square** | Recenter the 3D controller. |
 | **Options + Triangle** | Select the next connected signed-in user slot. |
 | **Options + Cross** | Restart the test. |
+| **Options + Circle** | Close the app. |
 
 Options works as a modifier, so pressing buttons on their own only counts toward the test. Share and PS cannot be read through the standard PS4 pad API and are shown as not available.
 

@@ -82,6 +82,12 @@ public:
     Output light(SDL_Color color);
     Output rumble(Uint32 now);
     void stopOutputs();
+    // Closes the pad handle; the next read() opens it again.
+    void release() {
+#ifdef DS4_PS4
+        close();
+#endif
+    }
 
 private:
 #ifdef DS4_PS4

@@ -66,24 +66,39 @@ InfoRow video() {
 std::string appVersion() { return std::string(DS4_VERSION) + " · " + DS4_TITLE_ID; }
 
 SystemInfo::SystemInfo() {
-#ifdef DS4_PS4
-    const int net = sceNetInit();
-    const int ctl = sceNetCtlInit();
-    netReady_ = ctl >= 0;
-    ds4Log("net init: net=%d netctl=%d", net, ctl);
-#endif
+    resumeNetwork();
     collect();
     for (const auto& row : rows_) {
         if (!row.privateValue) ds4Log("console info: %s = %s", row.label.c_str(), row.value.c_str());
     }
 }
 
-SystemInfo::~SystemInfo() {
+SystemInfo::~SystemInfo() { releaseNetwork(); }
+
+void SystemInfo::resumeNetwork() {
+#ifdef DS4_PS4
+    if (netReady_ || netInit_) return;
+    const int net = sceNetInit();
+    const int ctl = sceNetCtlInit();
+    netInit_ = net >= 0;
+    netReady_ = ctl >= 0;
+    ds4Log("net init: net=%d netctl=%d", net, ctl);
+#endif
+}
+
+void SystemInfo::releaseNetwork() {
 #ifdef DS4_PS4
     if (netReady_) {
         ds4Log("sysinfo: sceNetCtlTerm");
         sceNetCtlTerm();
         ds4Log("sysinfo: sceNetCtlTerm done");
+        netReady_ = false;
+    }
+    if (netInit_) {
+        ds4Log("sysinfo: sceNetTerm");
+        sceNetTerm();
+        ds4Log("sysinfo: sceNetTerm done");
+        netInit_ = false;
     }
 #endif
 }

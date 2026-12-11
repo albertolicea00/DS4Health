@@ -28,6 +28,7 @@
 // OpenOrbis declares these exports as void f(); declare the real signatures under new names.
 extern "C" int ds4SystemServiceGetStatus(void* status) __asm__("sceSystemServiceGetStatus");
 extern "C" int ds4SystemServiceReceiveEvent(void* event) __asm__("sceSystemServiceReceiveEvent");
+extern "C" int ds4SystemServiceLoadExec(const char* path, const char* args[]) __asm__("sceSystemServiceLoadExec");
 #endif
 
 namespace {
@@ -43,13 +44,14 @@ enum Action : unsigned {
     Recenter = 1u << 3,
     NextSlot = 1u << 4,
     Restart = 1u << 5,
+    Exit = 1u << 6,
 };
 
 std::string actionNames(unsigned actions) {
     std::string out;
-    const std::array<std::pair<unsigned, const char*>, 6> names{{{PrevTab, "PrevTab"}, {NextTab, "NextTab"},
+    const std::array<std::pair<unsigned, const char*>, 7> names{{{PrevTab, "PrevTab"}, {NextTab, "NextTab"},
                                                                  {OutputTest, "OutputTest"}, {Recenter, "Recenter"},
-                                                                 {NextSlot, "NextSlot"}, {Restart, "Restart"}}};
+                                                                 {NextSlot, "NextSlot"}, {Restart, "Restart"}, {Exit, "Exit"}}};
     for (const auto& [bit, name] : names) {
         if (actions & bit) out += (out.empty() ? "" : "+") + std::string(name);
     }
@@ -66,6 +68,7 @@ unsigned comboActions(const PadState& s) {
         if (held(s, Square)) actions |= Recenter;
         if (held(s, Triangle)) actions |= NextSlot;
         if (held(s, Cross)) actions |= Restart;
+        if (held(s, Circle)) actions |= Exit;
     } else if (held(s, L1) && held(s, R1)) {
         actions |= OutputTest;
     }
@@ -125,6 +128,7 @@ std::string hexBytes(const unsigned char* data, int count) {
 }
 
 volatile std::sig_atomic_t quitSignal = 0;
+bool exitRequested = false;
 
 void onQuitSignal(int signal) {
     quitSignal = signal;
@@ -455,6 +459,10 @@ int run() {
                     if (!pausedInBackground) {
                         ds4Log("app in background at frame %llu; frames paused", frame);
                         pausedInBackground = true;
+                        ds4Log("background: releasing pad and network");
+                        pad.release();
+                        system.releaseNetwork();
+                        ds4Log("background: pad and network released");
                     }
                     if (SDL_TICKS_PASSED(now, pausedBeatAt)) {
                         pausedBeatAt = now + 1000;
@@ -468,6 +476,7 @@ int run() {
                 if (pausedInBackground) {
                     ds4Log("app in front again at frame %llu; frames resumed", frame);
                     pausedInBackground = false;
+                    system.resumeNetwork();
                     beatAt = SDL_GetTicks();
                     beatFrames = 0;
                     beatUpdate = beatDraw = beatPresent = beatWorst = 0;
@@ -537,6 +546,11 @@ int run() {
                            static_cast<int>(output.rumble));
                 }
 
+                if (actions & Exit) {
+                    ds4Log("exit requested from the controller");
+                    exitRequested = true;
+                    running = false;
+                }
                 stage("frame: checks and report");
                 const auto checks = buildChecks(test, s, output);
                 const auto summary = verdict(checks);
@@ -658,6 +672,15 @@ int main(int, char**) {
     }
     SDL_Quit();
     ds4Log("shutdown; result=%d", result);
+#ifdef DS4_PS4
+    if (exitRequested) {
+        // The clean way out on PS4: everything is released, so hand control back to the system.
+        ds4Log("leaving through sceSystemServiceLoadExec(exit)");
+        ds4LogClose();
+        ds4SystemServiceLoadExec("exit", nullptr);
+        _exit(0);
+    }
+#endif
     ds4LogClose();
     return result;
 }

@@ -24,6 +24,10 @@ public:
 
     // Refreshes network, storage and similar values at most every few seconds.
     void refresh(Uint32 now);
+    // The network stack is only needed while the app is in front; the system closes a
+    // backgrounded app abruptly, so it is released then and set up again on return.
+    void releaseNetwork();
+    void resumeNetwork();
     const std::vector<InfoRow>& console() const { return rows_; }
 
 private:
@@ -32,6 +36,7 @@ private:
     std::vector<InfoRow> rows_;
     Uint32 nextAt_ = 0;
     bool netReady_ = false;
+    bool netInit_ = false;
 };
 
 std::vector<InfoRow> controllerRows(const PadState& pad);
