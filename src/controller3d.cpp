@@ -695,7 +695,10 @@ struct Controller3D::Impl {
         const Vec3 cameraDirection = normalized({0.0f, 0.94f, 0.34f});
         const Vec3 screenUp = normalized({0.0f, 0.34f, -0.94f});
         constexpr float cameraDistance = 2.5f;
-        constexpr float focal = 925.0f * ImageWidth / 800.0f;
+        // At rest the model spans about y = 53..546 of the 500 px image, so the grips fall off the
+        // bottom. Scale it down a little and lift it so the whole controller fits with a margin.
+        constexpr float focal = 0.95f * 925.0f * ImageWidth / 800.0f;
+        constexpr float centerShift = 47.0f;
         const Vec3 camera = cameraDirection * cameraDistance;
         // Studio lighting: a key light from the upper left, a cool fill from the right and a
         // rim term on surfaces turning away from the viewer.
@@ -723,7 +726,7 @@ struct Controller3D::Impl {
                 const float z = dot(p, cameraDirection);
                 const float s = focal / std::max(0.5f, cameraDistance - z);
                 world[i] = p;
-                projected[i] = {ImageWidth * 0.5f + p.x * s, ImageHeight * 0.5f - dot(p, screenUp) * s, z};
+                projected[i] = {ImageWidth * 0.5f + p.x * s, ImageHeight * 0.5f - centerShift - dot(p, screenUp) * s, z};
             }
             auto light = [&](Vec3 p, Vec3 modelNormal) {
                 Vec3 n = rotate(orientation, localRotation(pose, modelNormal));
