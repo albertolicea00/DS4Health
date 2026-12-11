@@ -389,6 +389,7 @@ int run() {
             bool quitLogged = false;
             bool pausedInBackground = false;
             Uint32 pausedBeatAt = 0;
+            Uint32 backgroundSince = 0;
 #endif
             std::thread watchdog;
             ds4Log("entering main loop (pid %d)", static_cast<int>(getpid()));
@@ -463,6 +464,16 @@ int run() {
                         pad.release();
                         system.releaseNetwork();
                         ds4Log("background: pad and network released");
+                        backgroundSince = now;
+                    }
+                    // The system ends a backgrounded app by killing it with the video output still
+                    // open, which hangs the console. Leave through the clean exit instead, once the
+                    // app has stayed in the background long enough not to be a brief overlay.
+                    if (SDL_TICKS_PASSED(now, backgroundSince + 1000)) {
+                        ds4Log("in background for over 1 s; leaving through the clean exit");
+                        exitRequested = true;
+                        running = false;
+                        continue;
                     }
                     if (SDL_TICKS_PASSED(now, pausedBeatAt)) {
                         pausedBeatAt = now + 1000;
