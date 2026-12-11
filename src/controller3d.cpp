@@ -384,6 +384,9 @@ PartPose poseFor(const Mesh& mesh, const PadState& pad) {
     }
     // The touchpad sits almost flush with the shell, so sinking it would make it vanish; it only lights up.
     if (buttonPressed(pad, mesh.name) && mesh.name != "touchpad.obj") pose.offset.y -= 0.012f;
+    // The lightbar sits under the shell's lip and would never be seen from above; bring it out to the
+    // top edge, where the real one shines.
+    if (mesh.name == "extra.obj") pose.offset = pose.offset + Vec3{0.0f, 0.17f, -0.045f};
     pose.offset = pose.offset + mesh.position;
     return pose;
 }
@@ -745,8 +748,6 @@ struct Controller3D::Impl {
             bar = defaults[(std::max(1, pad.slot) - 1) % 4];
         }
         const bool barLit = bar.r || bar.g || bar.b;
-        bool haveBar = false;
-        ScreenPoint barA{}, barB{};
 
         const Vec3 cameraDirection = normalized({0.0f, 0.94f, 0.34f});
         const Vec3 screenUp = normalized({0.0f, 0.34f, -0.94f});
@@ -805,26 +806,9 @@ struct Controller3D::Impl {
                 const float rim = edge * edge * edge;
                 const float diffuse = 0.24f + 0.78f * key + 0.22f * fill;
                 const float glow = 255.0f * finish.specular * highlight;
-                // Highlights and the rim take the color of the lightbar; white-blue when it is off.
-                const float tr = barLit ? 0.25f + 0.75f * bar.r / 255.0f : 1.0f;
-                const float tg = barLit ? 0.25f + 0.75f * bar.g / 255.0f : 1.0f;
-                const float tb = barLit ? 0.25f + 0.75f * bar.b / 255.0f : 1.0f;
-                const float rimR = barLit ? 0.50f * bar.r : 70.0f, rimG = barLit ? 0.50f * bar.g : 95.0f,
-                            rimB = barLit ? 0.50f * bar.b : 125.0f;
-                return Light{diffuse, glow * tr + rimR * rim, glow * tg + rimG * rim, glow * tb + rimB * rim, 0, 0};
+                return Light{diffuse, glow + 70.0f * rim, glow + 95.0f * rim, glow + 125.0f * rim, 0, 0};
             };
             const bool isBar = mesh.name == "extra.obj";
-            if (isBar) {
-                // Ends of the lightbar: the vertices with the smallest and largest model x.
-                std::size_t lo = 0, hi = 0;
-                for (std::size_t i = 1; i < mesh.vertices.size(); ++i) {
-                    if (mesh.vertices[i].x < mesh.vertices[lo].x) lo = i;
-                    if (mesh.vertices[i].x > mesh.vertices[hi].x) hi = i;
-                }
-                barA = projected[lo];
-                barB = projected[hi];
-                haveBar = true;
-            }
             auto shade = [&](Vec3 p, Vec3 modelNormal) {
                 // The lightbar emits its own light instead of being lit by the scene.
                 if (isBar) return Shade{barLit ? bar.r * 1.0f : 18.0f, barLit ? bar.g * 1.0f : 20.0f, barLit ? bar.b * 1.0f : 26.0f};
@@ -865,36 +849,6 @@ struct Controller3D::Impl {
                              shade(world[triangle[0]], normals[0]), shade(world[triangle[1]], normals[1]),
                              shade(world[triangle[2]], normals[2]));
             }
-        }
-        // Glow of the lightbar spilling onto the background around it.
-        constexpr float GlowRadius = 90.0f;
-        if (haveBar && barLit) {
-            const int gx0 = std::max(0, static_cast<int>(std::min(barA.x, barB.x) - GlowRadius));
-            const int gx1 = std::min(ImageWidth, static_cast<int>(std::max(barA.x, barB.x) + GlowRadius) + 1);
-            const int gy0 = std::max(0, static_cast<int>(std::min(barA.y, barB.y) - GlowRadius));
-            const int gy1 = std::min(ImageHeight, static_cast<int>(std::max(barA.y, barB.y) + GlowRadius) + 1);
-            const float dx = barB.x - barA.x, dy = barB.y - barA.y;
-            const float lengthSquared = std::max(1.0f, dx * dx + dy * dy);
-            for (int y = gy0; y < gy1; ++y) {
-                for (int x = gx0; x < gx1; ++x) {
-                    const std::size_t i = static_cast<std::size_t>(y) * ImageWidth + x;
-                    if (depth[i] > -1.0e8f) continue;  // Only the background; the model stays unlit.
-                    const float t = std::clamp(((x - barA.x) * dx + (y - barA.y) * dy) / lengthSquared, 0.0f, 1.0f);
-                    const float ex = x - (barA.x + t * dx), ey = y - (barA.y + t * dy);
-                    const float d = std::sqrt(ex * ex + ey * ey) / GlowRadius;
-                    if (d >= 1.0f) continue;
-                    const float k = (1.0f - d) * (1.0f - d) * 0.85f;
-                    const Uint32 p = pixels[i];
-                    const auto add = [&](int shift, Uint8 c) {
-                        return std::min(255u, ((p >> shift) & 0xFFu) + static_cast<Uint32>(c * k));
-                    };
-                    pixels[i] = 0xFF000000u | (add(16, bar.r) << 16) | (add(8, bar.g) << 8) | add(0, bar.b);
-                }
-            }
-            minX = std::min(minX, static_cast<float>(gx0));
-            maxX = std::max(maxX, static_cast<float>(gx1));
-            minY = std::min(minY, static_cast<float>(gy0));
-            maxY = std::max(maxY, static_cast<float>(gy1));
         }
         Box now{};
         if (maxX >= minX && maxY >= minY) {
