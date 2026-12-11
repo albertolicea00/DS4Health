@@ -9,6 +9,8 @@
 #include <cstring>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/utsname.h>
+#include <unistd.h>
 
 #ifdef DS4_PS4
 #include <orbis/Net.h>
@@ -216,13 +218,24 @@ void SystemInfo::collectRows() {
     rows_.push_back(video());
     rows_.push_back(na("Users signed in"));
 #endif
+    {
+        utsname kernel{};
+        if (uname(&kernel) == 0) {
+            std::string release = kernel.release;
+            release = release.substr(0, release.find('-'));  // "9.0-RELEASE" -> "9.0"
+            rows_.push_back({"Kernel", format("%s %s", kernel.sysname, release.c_str()), theme::White});
+        }
+        else rows_.push_back(na("Kernel"));
+        const long cores = sysconf(_SC_NPROCESSORS_ONLN);
+        rows_.push_back(cores > 0 ? InfoRow{"CPU cores", format("%ld", cores), theme::White} : na("CPU cores"));
+    }
     rows_.push_back({"DS4Health", appVersion(), theme::White});
 }
 
 std::vector<InfoRow> controllerRows(const PadState& pad) {
     std::vector<InfoRow> rows;
     if (!pad.connected) {
-        for (const char* label : {"Connection", "Device class", "Report rate", "Touchpad", "Motion", "Battery"})
+        for (const char* label : {"Connection", "Device class", "Buttons readable", "Slot", "Report rate", "Touchpad", "Motion", "Battery"})
             rows.push_back({label, "—", theme::Muted});
         return rows;
     }
@@ -236,6 +249,13 @@ std::vector<InfoRow> controllerRows(const PadState& pad) {
     rows.push_back(restricted ? na("Connection", "Unknown") : InfoRow{"Connection", pad.transport, theme::White});
     rows.push_back({"Device class", pad.name, theme::White});
 #endif
+    {
+        int readable = 0;
+        for (int i = 0; i < ButtonCount; ++i) readable += (pad.available >> i) & 1u;
+        rows.push_back({"Buttons readable", format("%d / %d", readable, static_cast<int>(ButtonCount)),
+                        readable == ButtonCount ? theme::White : theme::Amber});
+    }
+    rows.push_back({"Slot", format("%d", pad.slot), theme::White});
     rows.push_back(pad.reportRate > 0 ? InfoRow{"Report rate", format("%d Hz", pad.reportRate), theme::White}
                                       : na("Report rate"));
     if (pad.touchWidth > 0 && pad.touchHeight > 0)
