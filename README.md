@@ -25,6 +25,18 @@ Console details are read where the system allows it and show N/A otherwise. The 
 
 The live controller view uses a DualShock 4 model by larf under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Attribution and source details are included in `assets/dualshock4/ATTRIBUTION.txt` and the installed package.
 
+## Test console
+
+DS4Health is developed and tested against this console. Other models and firmware versions may work but have not been verified.
+
+| Item | Value |
+| --- | --- |
+| Console | PlayStation 4 Slim, 1 TB |
+| System software | 11.50 |
+| Homebrew enabler | GoldHEN v2.4b18.6 |
+| Southbridge | Belize2 A0 (0x40100) |
+| Controller | DualShock 4 |
+
 ## Project documentation
 
 - [Contributing, building, installing, versioning, and runtime logs](CONTRIBUTING.md)
