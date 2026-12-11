@@ -6,7 +6,7 @@ The 1080p interface has four tabs:
 
 - **Live.** A 3D DualShock 4 that follows sticks, triggers, buttons, touch points and the controller's physical orientation, next to a terminal-style log of every input as it happens.
 - **Device test.** Measures stick drift at rest, circularity and reach; trigger range; touchpad coverage; checks off every button as it is pressed; and runs the lightbar and rumble test.
-- **Report.** Controller and console information, an overall verdict, and a table of every check. Opening the tab saves the report to `/data/DS4Health-report.txt` (the IP address is shown on screen but not saved).
+- **Report.** Controller and console information, an overall verdict, and a table of every check. Opening the tab saves the report to `/data/DS4Health/report.txt` (the IP address is shown on screen but not saved).
 - **About.** Version, project link with a QR code, and credits.
 
 ## Controls

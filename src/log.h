@@ -4,6 +4,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <sys/stat.h>
 #include <unistd.h>
 
 // Diagnostic log. Every line is prefixed with the milliseconds since startup and flushed at
@@ -12,8 +13,8 @@
 inline FILE* ds4LogFile = nullptr;
 
 #ifdef DS4_PS4
-inline constexpr const char* Ds4LogPath = "/data/DS4Health.log";
-inline constexpr const char* Ds4LogOldPath = "/data/DS4Health.old.log";
+inline constexpr const char* Ds4LogPath = "/data/DS4Health/app.log";
+inline constexpr const char* Ds4LogOldPath = "/data/DS4Health/app.old.log";
 #else
 inline constexpr const char* Ds4LogPath = "ds4health.log";
 inline constexpr const char* Ds4LogOldPath = "ds4health.old.log";
@@ -28,6 +29,9 @@ inline long long ds4LogMs() {
 
 inline void ds4LogOpen() {
     ds4LogMs();
+#ifdef DS4_PS4
+    mkdir("/data/DS4Health", 0777);  // log and report live together in this folder
+#endif
     if (FILE* existing = std::fopen(Ds4LogPath, "rb")) {
         std::fseek(existing, 0, SEEK_END);
         const long size = std::ftell(existing);

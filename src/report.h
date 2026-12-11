@@ -6,7 +6,7 @@
 #include <vector>
 
 #ifdef DS4_PS4
-inline constexpr const char* ReportPath = "/data/DS4Health-report.txt";
+inline constexpr const char* ReportPath = "/data/DS4Health/report.txt";
 #else
 inline constexpr const char* ReportPath = "ds4health-report.txt";
 #endif

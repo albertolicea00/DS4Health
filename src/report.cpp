@@ -19,6 +19,9 @@ void section(FILE* f, const char* title, const std::vector<InfoRow>& rows) {
 bool writeReport(const Verdict& result, const std::vector<Check>& checks, const std::vector<InfoRow>& controller,
                  const std::vector<InfoRow>& console, Uint32 durationMs) {
     ds4Log("report: writing %s", ReportPath);
+#ifdef DS4_PS4
+    mkdir("/data/DS4Health", 0777);
+#endif
     FILE* f = std::fopen(ReportPath, "wb");
     if (!f) {
         ds4Log("report save failed: %s (errno %d, %s)", ReportPath, errno, std::strerror(errno));
