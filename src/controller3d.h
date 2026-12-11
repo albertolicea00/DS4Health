@@ -19,6 +19,8 @@ public:
     void update(const PadState& pad);
     // Makes the current physical orientation the new neutral pose.
     void recenter();
+    // Switches between the dark and the white look (done together with every recenter).
+    void toggleLook();
     // Lights the model's lightbar with the color the app last sent to the controller. Until a color
     // is set the lightbar shows the controller's default player color; with no controller it is off.
     void setLight(SDL_Color color);

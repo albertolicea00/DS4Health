@@ -554,6 +554,7 @@ int run() {
                 }
                 if (actions & Recenter) {
                     model.recenter();
+                    model.toggleLook();
                     log.add(now, "3D view", "recentered", theme::Blue);
                     ds4Log("3D view recentered");
                 }

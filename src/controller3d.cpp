@@ -7,6 +7,9 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
 #include <map>
 #include <sstream>
 #include <string>
@@ -301,16 +304,25 @@ Finish finishFor(const std::string& name) {
     return {0.40f, 16};  // Buttons, rings, triggers, bumpers.
 }
 
-std::array<Uint8, 3> baseColor(const std::string& name) {
-    if (name == "top_shell.obj") return {44, 54, 68};
-    if (name == "bottom_shell.obj") return {22, 29, 39};
+std::array<Uint8, 3> baseColor(const std::string& name, bool whiteShell) {
+    // Two looks, picked at random when the app starts: a dark front shell over a lighter back shell
+    // (only the tips of the grips show the back from above), or an all-white controller.
+    if (whiteShell) {
+        if (name == "top_shell.obj") return {226, 229, 234};
+        if (name == "bottom_shell.obj") return {196, 200, 208};
+        if (name == "touchpad.obj") return {170, 176, 186};
+        if (name == "dpad_up.obj" || name == "dpad_down.obj" || name == "dpad_left.obj" || name == "dpad_right.obj")
+            return {150, 156, 166};
+    }
+    if (name == "top_shell.obj") return {22, 29, 39};
+    if (name == "bottom_shell.obj") return {44, 54, 68};
     // Face button caps are dark like the real controller; their symbols carry the color.
     if (name == "x_button.obj" || name == "a_button.obj" || name == "b_button.obj" || name == "y_button.obj")
         return {34, 39, 47};
     if (name == "dpad_up.obj" || name == "dpad_down.obj" ||
-        name == "dpad_left.obj" || name == "dpad_right.obj") return {58, 67, 80};
-    if (name == "touchpad.obj") return {65, 77, 92};
-    if (name == "guide_button.obj") return {120, 160, 205};
+        name == "dpad_left.obj" || name == "dpad_right.obj") return {34, 40, 50};
+    if (name == "touchpad.obj") return {40, 48, 60};
+    if (name == "guide_button.obj") return {14, 16, 22};  // The PS button is black.
     if (name == "left_ring.obj" || name == "right_ring.obj") return {105, 129, 151};
     if (name == "touch_point1.obj") return {85, 233, 185};
     if (name == "touch_point2.obj") return {95, 190, 255};
@@ -507,6 +519,7 @@ struct Controller3D::Impl {
     bool ready = false;
     bool hasLastInput = false;
     bool customLight = false;
+    bool whiteShell = false;  // Chosen once, in load().
     SDL_Color lightColor{0, 0, 0, 255};
     bool lightDirty = true;
     PadState lastInput{};
@@ -768,7 +781,7 @@ struct Controller3D::Impl {
             const bool touch1 = mesh.name == "touch_point1.obj" && pad.fingers[0].active;
             const bool touch2 = mesh.name == "touch_point2.obj" && pad.fingers[1].active;
             if ((mesh.name == "touch_point1.obj" && !touch1) || (mesh.name == "touch_point2.obj" && !touch2)) continue;
-            const auto base = baseColor(mesh.name);
+            const auto base = baseColor(mesh.name, whiteShell);
             const bool pressed = pad.connected && buttonPressed(pad, mesh.name);
             auto color = base;
             if (pressed) {
@@ -873,6 +886,17 @@ Controller3D::~Controller3D() = default;
 bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory, SDL_Color background) {
     impl->background = background;
     impl->assetDirectory = assetDirectory;
+    // Dark or white, at random: mix the high-resolution timer with the clock and keep one bit.
+    Uint64 seed = SDL_GetPerformanceCounter() ^ (static_cast<Uint64>(SDL_GetTicks()) << 17) ^
+                  (static_cast<Uint64>(std::time(nullptr)) * 0x9E3779B97F4A7C15ull);
+    seed ^= seed >> 33;
+    seed *= 0xFF51AFD7ED558CCDull;
+    seed ^= seed >> 29;
+    impl->whiteShell = (seed & 1) != 0;
+#ifndef DS4_PS4
+    if (const char* look = std::getenv("DS4_SHELL")) impl->whiteShell = std::strcmp(look, "white") == 0;  // preview only
+#endif
+    ds4Log("3D controller look: %s shell", impl->whiteShell ? "white" : "dark");
     impl->format = SDL_AllocFormat(SDL_PIXELFORMAT_ARGB8888);
     impl->texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
                                       OutputWidth, OutputHeight);
@@ -967,6 +991,11 @@ void Controller3D::setLight(SDL_Color color) {
 void Controller3D::clearLight() {
     impl->customLight = false;
     impl->lightDirty = true;
+}
+
+void Controller3D::toggleLook() {
+    impl->whiteShell = !impl->whiteShell;
+    ds4Log("3D controller look: %s shell", impl->whiteShell ? "white" : "dark");
 }
 
 void Controller3D::recenter() {
