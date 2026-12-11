@@ -364,6 +364,7 @@ int run() {
             if (std::getenv("DS4_FAKE_OUTPUT")) {  // preview only: pretend two lightbar colors were sent
                 output.lightIndex = 1;
                 output.led = output.rumble = output.speaker = Output::Accepted;
+                model.setLight(LightColors[1]);
             }
 #endif
             int tab = TabLive;
@@ -521,6 +522,7 @@ int run() {
                 if (s.connected && s.slot != testedSlot) {
                     if (testedSlot != 0) {
                         ds4Log("different controller slot %d (was %d); test reset", s.slot, testedSlot);
+                        model.clearLight();
                         test.reset(now);
                         saved = SaveState::None;
                     }
@@ -571,6 +573,7 @@ int run() {
                     outputHeld = (combos & OutputTest) != 0;
                     output.lightIndex = (output.lightIndex + 1) % static_cast<int>(LightColors.size());
                     output.led = pad.light(LightColors[output.lightIndex]);
+                    if (output.led == Output::Accepted) model.setLight(LightColors[output.lightIndex]);
                     output.rumble = pad.rumble(now);
                     output.speaker = pad.speaker();
                     log.add(now, "Output", "lightbar+rumble+speaker", theme::Amber);
