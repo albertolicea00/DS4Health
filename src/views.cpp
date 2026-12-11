@@ -566,11 +566,6 @@ void buttonsPanel(Screen& ui, const ViewState& v, Box b) {
 
 constexpr const char* OutputNote = "Confirm the light, vibration and sound on the controller";
 
-int outputHeight(Screen& ui) {
-    const int noteLines = static_cast<int>(ui.wrap(OutputNote, 440 - 38, 17).size());
-    return 2 + headHeight(ui) + 18 + 3 * ui.fontHeight(21) + 3 * 12 + noteLines * ui.fontHeight(17) + 18;
-}
-
 void outputPanel(Screen& ui, const ViewState& v, Box b) {
     const int bodyTop = panel(ui, b, "Output test");
 #ifdef DS4_PS4
@@ -590,6 +585,12 @@ void outputPanel(Screen& ui, const ViewState& v, Box b) {
         }
     };
     static constexpr SDL_Color lights[4] = {{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {255, 255, 255, 255}};
+    if (v.output.lightIndex >= 0) ui.fill(bx, y + (fh - 20) / 2, 20, 20, lights[v.output.lightIndex % 4]);
+    else ui.frame(bx, y + (fh - 20) / 2, 20, 20, theme::PanelLine);
+    ui.text(bx + 32, y, "Lightbar", style(21, theme::White));
+    auto led = result(v.output.led, std::string("Sent · ") + lightColorName(v.output.lightIndex));
+    ui.text(bx + bw, y, led.first, style(21, led.second, true, Align::Right));
+    y += fh + 12;
     ui.text(bx, y, "Rumble", style(21, theme::White));
     auto rumble = result(v.output.rumble, "Sent · 230 ms");
     ui.text(bx + bw, y, rumble.first, style(21, rumble.second, true, Align::Right));
@@ -597,12 +598,6 @@ void outputPanel(Screen& ui, const ViewState& v, Box b) {
     ui.text(bx, y, "Speaker", style(21, theme::White));
     auto speaker = result(v.output.speaker, "Sent · 1.1 s");
     ui.text(bx + bw, y, speaker.first, style(21, speaker.second, true, Align::Right));
-    y += fh + 12;
-    if (v.output.lightIndex >= 0) ui.fill(bx, y + (fh - 20) / 2, 20, 20, lights[v.output.lightIndex % 4]);
-    else ui.frame(bx, y + (fh - 20) / 2, 20, 20, theme::PanelLine);
-    ui.text(bx + 32, y, "Lightbar", style(21, theme::White));
-    auto led = result(v.output.led, std::string("Sent · ") + lightColorName(v.output.lightIndex));
-    ui.text(bx + bw, y, led.first, style(21, led.second, true, Align::Right));
     y += fh + 12;
     ui.paragraph(bx, y, bw, OutputNote, style(17, theme::Muted), ui.fontHeight(17));
 }
@@ -616,9 +611,9 @@ void deviceTest(Screen& ui, const ViewState& v) {
     stickPanel(ui, v, 1, {PageLeft + panelW + 24, Top, panelW, stickH});
     triggerPanel(ui, v, {PageLeft, Top + stickH + 24, panelW, bottomH});
     touchPanel(ui, v, {PageLeft + panelW + 24, Top + stickH + 24, panelW, bottomH});
-    const int outH = outputHeight(ui);
-    buttonsPanel(ui, v, {PageRight - 440, Top, 440, ContentHeight - 24 - outH});
-    outputPanel(ui, v, {PageRight - 440, Top + ContentHeight - outH, 440, outH});
+    // The output card is as tall as the trigger and touchpad cards beside it, bottoms aligned.
+    buttonsPanel(ui, v, {PageRight - 440, Top, 440, ContentHeight - 24 - bottomH});
+    outputPanel(ui, v, {PageRight - 440, Top + ContentHeight - bottomH, 440, bottomH});
 }
 
 // ---------- Report ----------
