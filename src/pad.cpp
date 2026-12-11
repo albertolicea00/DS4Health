@@ -6,6 +6,7 @@
 #include <cstdio>
 
 #ifdef DS4_PS4
+#include <orbis/AudioOut.h>
 #include <orbis/Pad.h>
 #include <orbis/UserService.h>
 
@@ -70,7 +71,13 @@ void Pad::stopOutputs() {
     }
 }
 
+void Pad::stopTone() {
+    toneStop = true;
+    if (toneThread.joinable()) toneThread.join();
+}
+
 void Pad::close() {
+    stopTone();
     if (handle >= 0) ds4Log("closing pad handle; slot=%d owned=%d", slot + 1, ownsHandle ? 1 : 0);
     stopOutputs();
     if (handle >= 0 && ownsHandle) {
@@ -325,6 +332,52 @@ Output Pad::rumble(Uint32 now) {
     return Output::Accepted;
 }
 
+Output Pad::speaker() {
+    if (handle < 0 || !wasConnected || user < 0) return Output::Unavailable;
+    stopTone();  // Wait for a tone that is still playing.
+    // The controller speaker is its own audio port (SCE_AUDIO_OUT_PORT_TYPE_PADSPK = 4, not in the
+    // OpenOrbis header): mono, signed 16-bit, 48 kHz, 256-sample grains.
+    constexpr int PadSpeakerPort = 4;
+    constexpr int Grain = 256;
+    static bool audioReady = false;
+    if (!audioReady) {
+        ds4Log("audio: sceAudioOutInit -> 0x%08x", static_cast<unsigned>(sceAudioOutInit()));
+        audioReady = true;
+    }
+    const int port = sceAudioOutOpen(user, static_cast<OrbisAudioOutPort>(PadSpeakerPort), 0, Grain, 48000,
+                                     ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_MONO);
+    ds4Log("audio: open pad speaker (user %d) -> 0x%08x", user, static_cast<unsigned>(port));
+    if (port < 0) return Output::Failed;
+    toneStop = false;
+    toneThread = std::thread([this, port] {
+        constexpr float TwoPi = 6.2831853f;
+        constexpr int Rate = 48000;
+        constexpr int Total = Rate * 11 / 10;   // 1.1 s: 440 Hz then 660 Hz
+        constexpr int Fade = Rate / 100;        // 10 ms in and out of each note
+        int16_t buffer[Grain];
+        int errors = 0;
+        for (int start = 0; start < Total && !toneStop; start += Grain) {
+            for (int i = 0; i < Grain; ++i) {
+                const int n = start + i;
+                const bool second = n >= Total / 2;
+                const int local = second ? n - Total / 2 : n;
+                const int length = second ? Total - Total / 2 : Total / 2;
+                const float hz = second ? 660.0f : 440.0f;
+                float gain = 0.2f;
+                if (local < Fade) gain *= static_cast<float>(local) / Fade;
+                if (length - local < Fade) gain *= static_cast<float>(length - local) / Fade;
+                buffer[i] = n < Total ? static_cast<int16_t>(32767.0f * gain * std::sin(TwoPi * hz * local / Rate)) : 0;
+            }
+            if (sceAudioOutOutput(port, buffer) < 0) ++errors;
+        }
+        for (int i = 0; i < Grain; ++i) buffer[i] = 0;
+        sceAudioOutOutput(port, buffer);
+        const int r = sceAudioOutClose(port);
+        ds4Log("audio: tone finished, output errors=%d close -> 0x%08x", errors, static_cast<unsigned>(r));
+    });
+    return Output::Accepted;
+}
+
 #else
 namespace {
 int axisByte(Sint16 v) { return (static_cast<int>(v) + 32768) / 256; }
@@ -433,6 +486,8 @@ Output Pad::light(SDL_Color color) {
     if (!controller || !SDL_GameControllerHasLED(controller)) return Output::Unavailable;
     return SDL_GameControllerSetLED(controller, color.r, color.g, color.b) == 0 ? Output::Accepted : Output::Failed;
 }
+
+Output Pad::speaker() { return Output::Unavailable; }
 
 Output Pad::rumble(Uint32) {
     if (!controller || !SDL_GameControllerHasRumble(controller)) return Output::Unavailable;

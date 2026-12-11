@@ -5,7 +5,7 @@ DS4Health is a PlayStation 4 homebrew app designed and supported for testing Dua
 The 1080p interface has four tabs:
 
 - **Live.** A 3D DualShock 4 that follows sticks, triggers, buttons, touch points and the controller's physical orientation, next to a terminal-style log of every input as it happens.
-- **Device test.** Measures stick drift at rest, circularity and reach; trigger range; touchpad coverage; checks off every button as it is pressed; and runs the lightbar and rumble test.
+- **Device test.** Measures stick drift at rest, circularity and reach; trigger range; touchpad coverage; checks off every button as it is pressed; and runs the lightbar, rumble and speaker test.
 - **Report.** Controller and console information, an overall verdict, and a table of every check. Opening the tab saves the report to `/data/DS4Health/report.txt` (the IP address is shown on screen but not saved).
 - **About.** Version, project link with a QR code, and credits.
 
@@ -14,7 +14,7 @@ The 1080p interface has four tabs:
 | Input | Action |
 | --- | --- |
 | **Options + L1 / R1** | Previous or next tab. |
-| **L1 + R1** | Cycle lightbar colors and pulse rumble for about 230 ms. |
+| **L1 + R1** | Cycle lightbar colors, pulse rumble for about 230 ms and play a short two-note tone on the controller speaker. |
 | **L3 + R3** | Recenter the 3D controller. |
 | **Options + Triangle** | Select the next connected signed-in user slot. |
 | **Options + Cross** | Restart the test. |

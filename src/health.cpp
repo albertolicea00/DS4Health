@@ -338,6 +338,7 @@ std::vector<Check> buildChecks(const HealthTest& test, const PadState& pad, cons
 
     checks.push_back(outputCheck("Lightbar", output.led));
     checks.push_back(outputCheck("Rumble", output.rumble));
+    checks.push_back(outputCheck("Speaker", output.speaker));
     (void)pad;
     return checks;
 }

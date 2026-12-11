@@ -218,7 +218,7 @@ const Hint& exitHint() {
     return hint;
 }
 const std::vector<Hint>& bottomHints() {
-    static const std::vector<Hint> hints{{{L1Key, PlusKey, R1Key}, "Lightbar & rumble"},
+    static const std::vector<Hint> hints{{{L1Key, PlusKey, R1Key}, "Lightbar, rumble & sound"},
                                          {{{Key::Chip, "L3"}, PlusKey, {Key::Chip, "R3"}}, "Recenter 3D"}};
     return hints;
 }
@@ -236,7 +236,7 @@ const Hint& exitHint() {
     return hint;
 }
 const std::vector<Hint>& bottomHints() {
-    static const std::vector<Hint> hints{{{{Key::Chip, "Space"}}, "Lightbar & rumble"},
+    static const std::vector<Hint> hints{{{{Key::Chip, "Space"}}, "Lightbar, rumble & sound"},
                                          {{{Key::Chip, "C"}}, "Recenter 3D"}};
     return hints;
 }
@@ -572,11 +572,11 @@ void buttonsPanel(Screen& ui, const ViewState& v, Box b) {
     if (!missing.empty()) ui.paragraph(bx, y, bw, missing, style(18, theme::Muted), ui.fontHeight(18));
 }
 
-constexpr const char* OutputNote = "Confirm the light and vibration on the controller";
+constexpr const char* OutputNote = "Confirm the light, vibration and sound on the controller";
 
 int outputHeight(Screen& ui) {
     const int noteLines = static_cast<int>(ui.wrap(OutputNote, 440 - 38, 17).size());
-    return 2 + headHeight(ui) + 18 + 2 * ui.fontHeight(21) + 2 * 12 + noteLines * ui.fontHeight(17) + 18;
+    return 2 + headHeight(ui) + 18 + 3 * ui.fontHeight(21) + 3 * 12 + noteLines * ui.fontHeight(17) + 18;
 }
 
 void outputPanel(Screen& ui, const ViewState& v, Box b) {
@@ -607,6 +607,10 @@ void outputPanel(Screen& ui, const ViewState& v, Box b) {
     ui.text(bx, y, "Rumble", style(21, theme::White));
     auto rumble = result(v.output.rumble, "Sent · 230 ms");
     ui.text(bx + bw, y, rumble.first, style(21, rumble.second, true, Align::Right));
+    y += fh + 12;
+    ui.text(bx, y, "Speaker", style(21, theme::White));
+    auto speaker = result(v.output.speaker, "Sent · 1.1 s");
+    ui.text(bx + bw, y, speaker.first, style(21, speaker.second, true, Align::Right));
     y += fh + 12;
     ui.paragraph(bx, y, bw, OutputNote, style(17, theme::Muted), ui.fontHeight(17));
 }

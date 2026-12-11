@@ -557,9 +557,10 @@ int run() {
                     output.lightIndex = (output.lightIndex + 1) % static_cast<int>(LightColors.size());
                     output.led = pad.light(LightColors[output.lightIndex]);
                     output.rumble = pad.rumble(now);
-                    log.add(now, "Output", "lightbar+rumble", theme::Amber);
-                    ds4Log("output test: color=%d light=%d rumble=%d", output.lightIndex, static_cast<int>(output.led),
-                           static_cast<int>(output.rumble));
+                    output.speaker = pad.speaker();
+                    log.add(now, "Output", "lightbar+rumble+speaker", theme::Amber);
+                    ds4Log("output test: color=%d light=%d rumble=%d speaker=%d", output.lightIndex, static_cast<int>(output.led),
+                           static_cast<int>(output.rumble), static_cast<int>(output.speaker));
                 }
 
                 if (actions & Exit) {

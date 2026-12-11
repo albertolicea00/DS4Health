@@ -15,6 +15,7 @@ struct OutputState {
     int lightIndex = -1;
     Output led = Output::Untested;
     Output rumble = Output::Untested;
+    Output speaker = Output::Untested;
 };
 
 // Collects everything the Device test tab measures. Feed it one PadState per frame.

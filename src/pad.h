@@ -2,8 +2,10 @@
 
 #include <SDL.h>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <string>
+#include <thread>
 
 inline constexpr char Restricted[] = "N/A (OS Restricted)";
 
@@ -81,6 +83,8 @@ public:
     void next();
     Output light(SDL_Color color);
     Output rumble(Uint32 now);
+    // Plays a short two-note tone on the controller speaker (PS4 only; Unavailable elsewhere).
+    Output speaker();
     void stopOutputs();
     // Closes the pad handle; the next read() opens it again.
     void release() {
@@ -115,6 +119,9 @@ private:
     int lastReadError = 0;
     Uint32 statsAt = 0;
     PadState info{};
+    std::thread toneThread;
+    std::atomic<bool> toneStop{false};
+    void stopTone();
     void close();
 #else
     SDL_GameController* controller = nullptr;
