@@ -358,6 +358,13 @@ int run() {
             HealthTest test;
             InputLog log;
             OutputState output;
+#ifndef DS4_PS4
+            if (std::getenv("DS4_FAKE_OUTPUT")) {  // preview only: pretend two lightbar colors were sent
+                output.lightIndex = 1;
+                output.lightSent = 0b0011;
+                output.led = output.rumble = output.speaker = Output::Accepted;
+            }
+#endif
             int tab = TabLive;
 #ifndef DS4_PS4
             if (const char* start = std::getenv("DS4_TAB")) tab = std::clamp(std::atoi(start), 0, TabCount - 1);  // preview only
@@ -556,6 +563,7 @@ int run() {
                 if (s.connected && (actions & OutputTest)) {
                     output.lightIndex = (output.lightIndex + 1) % static_cast<int>(LightColors.size());
                     output.led = pad.light(LightColors[output.lightIndex]);
+                    if (output.led == Output::Accepted) output.lightSent |= 1u << output.lightIndex;
                     output.rumble = pad.rumble(now);
                     output.speaker = pad.speaker();
                     log.add(now, "Output", "lightbar+rumble+speaker", theme::Amber);

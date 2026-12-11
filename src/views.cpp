@@ -367,8 +367,8 @@ void stickPlot(Screen& ui, const ViewState& v, int i, int x, int y, SDL_Color ac
             const float a = (bin + 0.5f) / bins * 2 * Pi - Pi;
             run.push_back({cx + r * radius * std::cos(a), cy + r * radius * std::sin(a)});
         } else if (!run.empty()) {
-            if (run.size() == 1) ui.disc(run[0].x, run[0].y, 1.5f, theme::Blue);
-            else ui.polyline(run, 3 * scale, theme::Blue, complete);
+            if (run.size() == 1) ui.disc(run[0].x, run[0].y, 1.5f, theme::Mint);
+            else ui.polyline(run, 3 * scale, theme::Mint, complete);
             run.clear();
         }
     }
@@ -429,7 +429,7 @@ void triggerPanel(Screen& ui, const ViewState& v, Box b) {
         const int barX = bx + 44 + 18;
         const int barW = rangeX - 18 - barX;
         ui.fill(barX, cy - barH / 2, barW, barH, theme::Track);
-        ui.fill(barX, cy - barH / 2, barW * t.max / 255, barH, theme::Red);
+        ui.fill(barX, cy - barH / 2, barW * t.max / 255, barH, theme::Mint);
         if (v.pad.connected) ui.fill(barX + barW * v.pad.triggers[i] / 255 - 1, cy - barH / 2, 3, barH, theme::White);
         if (status == Status::Warn) {
             note = t.max < 250 ? format("%s does not reach full press (%d%%)", i == 0 ? "L2" : "R2", t.max * 100 / 255)
@@ -572,11 +572,12 @@ void buttonsPanel(Screen& ui, const ViewState& v, Box b) {
     if (!missing.empty()) ui.paragraph(bx, y, bw, missing, style(18, theme::Muted), ui.fontHeight(18));
 }
 
+constexpr int DotSize = 24;
 constexpr const char* OutputNote = "Confirm the light, vibration and sound on the controller";
 
 int outputHeight(Screen& ui) {
     const int noteLines = static_cast<int>(ui.wrap(OutputNote, 440 - 38, 17).size());
-    return 2 + headHeight(ui) + 18 + 3 * ui.fontHeight(21) + 3 * 12 + noteLines * ui.fontHeight(17) + 18;
+    return 2 + headHeight(ui) + 18 + 3 * ui.fontHeight(21) + 3 * 12 + DotSize + 12 + noteLines * ui.fontHeight(17) + 18;
 }
 
 void outputPanel(Screen& ui, const ViewState& v, Box b) {
@@ -598,12 +599,6 @@ void outputPanel(Screen& ui, const ViewState& v, Box b) {
         }
     };
     static constexpr SDL_Color lights[4] = {{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {255, 255, 255, 255}};
-    if (v.output.lightIndex >= 0) ui.fill(bx, y + (fh - 20) / 2, 20, 20, lights[v.output.lightIndex % 4]);
-    else ui.frame(bx, y + (fh - 20) / 2, 20, 20, theme::PanelLine);
-    ui.text(bx + 32, y, "Lightbar", style(21, theme::White));
-    auto led = result(v.output.led, std::string("Sent · ") + lightColorName(v.output.lightIndex));
-    ui.text(bx + bw, y, led.first, style(21, led.second, true, Align::Right));
-    y += fh + 12;
     ui.text(bx, y, "Rumble", style(21, theme::White));
     auto rumble = result(v.output.rumble, "Sent · 230 ms");
     ui.text(bx + bw, y, rumble.first, style(21, rumble.second, true, Align::Right));
@@ -612,6 +607,19 @@ void outputPanel(Screen& ui, const ViewState& v, Box b) {
     auto speaker = result(v.output.speaker, "Sent · 1.1 s");
     ui.text(bx + bw, y, speaker.first, style(21, speaker.second, true, Align::Right));
     y += fh + 12;
+    ui.text(bx, y, "Lightbar", style(21, theme::White));
+    auto led = result(v.output.led, std::string("Sent · ") + lightColorName(v.output.lightIndex));
+    ui.text(bx + bw, y, led.first, style(21, led.second, true, Align::Right));
+    y += fh + 12;
+    // One dot per lightbar color: filled once sent, outlined until then, ringed for the latest.
+    for (int c = 0; c < 4; ++c) {
+        const float cx = bx + DotSize / 2.0f + c * (DotSize + 14), cy = y + DotSize / 2.0f;
+        const bool sent = (v.output.lightSent >> c) & 1u;
+        if (sent) ui.disc(cx, cy, DotSize / 2.0f, lights[c]);
+        else ui.ring(cx, cy, DotSize / 2.0f - 1, 1.5f, withAlpha(lights[c], 110));
+        if (c == v.output.lightIndex) ui.ring(cx, cy, DotSize / 2.0f + 4, 2.0f, theme::White);
+    }
+    y += DotSize + 12;
     ui.paragraph(bx, y, bw, OutputNote, style(17, theme::Muted), ui.fontHeight(17));
 }
 

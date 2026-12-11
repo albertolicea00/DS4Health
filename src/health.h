@@ -13,6 +13,7 @@ enum class Status { Pending, Pass, Warn, Fail, NotAvailable };
 
 struct OutputState {
     int lightIndex = -1;
+    unsigned lightSent = 0;  // Bit i set once light color i has been sent.
     Output led = Output::Untested;
     Output rumble = Output::Untested;
     Output speaker = Output::Untested;
