@@ -295,16 +295,33 @@ void footer(Screen& ui) {
     drawHint(ui, PageRight - drawHint(ui, 0, cy, exit, false), cy, exit, true);
 }
 
+std::array<std::string, 3> angleTexts(const ViewState& v);
+
 // ---------- Live ----------
 
 void live(Screen& ui, const ViewState& v) {
     const Box b{PageRight - 540, Top, 540, ContentHeight};
-    const int bodyTop = panel(ui, b, "Live inputs", 150);
+    int bodyTop = panel(ui, b, "Live inputs", 150);
     // REC indicator: blinking red dot.
     const int recRight = b.x + b.w - 19;
     const int recWidth = ui.measure("REC", 19, false, HeadSpacing);
     ui.text(recRight, b.y + 13, "REC", style(19, theme::Red, false, Align::Right, HeadSpacing));
     if (blinkOn(v.now, 1200)) ui.disc(recRight - recWidth - 8 - 5, headCenter(ui, b), 5, theme::Red);
+
+    // Pitch, yaw and roll across the top of the card, above the input log.
+    const auto angles = angleTexts(v);
+    static constexpr const char* angleNames[3] = {"Pitch", "Yaw", "Roll"};
+    const int stripTop = bodyTop + 12;
+    const int stripH = 12 + ui.fontHeight(17) + 4 + ui.fontHeight(30, true) + 12;
+    const int columnW = (b.w - 38) / 3;
+    for (int i = 0; i < 3; ++i) {
+        const int cx = b.x + 19 + i * columnW;
+        ui.text(cx, stripTop + 6, upper(angleNames[i]), style(17, theme::Muted, false, Align::Left, HeadSpacing));
+        ui.text(cx, stripTop + 6 + ui.fontHeight(17) + 4, angles[i],
+                style(30, v.pad.connected ? theme::White : theme::Muted, true));
+    }
+    ui.hline(b.x + 1, b.x + b.w - 2, stripTop + stripH, theme::PanelLine);
+    bodyTop = stripTop + stripH + 1;
 
     constexpr int LineHeight = 34;
     const int x0 = b.x + 19;
@@ -514,56 +531,48 @@ void buttonsPanel(Screen& ui, const ViewState& v, Box b) {
     headRight(ui, b, format("%d / %d", pressed, readable), pressed && pressed == readable ? theme::Mint : pressed ? theme::Mint : theme::Muted);
 
     const int bx = b.x + 19, bw = b.w - 38;
-    int y = bodyTop + 18;
-    ui.fill(bx, y, bw, 8, theme::Track);
-    if (readable) ui.fill(bx, y, bw * pressed / readable, 8, theme::Mint);
-    y += 8 + 16;
-    ui.text(bx, y, "Press every button once to verify it", style(18, theme::Muted));
-    y += ui.fontHeight(18) + 16;
+    const int y = bodyTop + 14;
+    // Four rows of tiles share whatever height the card has (36 to 48 px each, 8 px apart).
+    const int tileH = std::clamp((b.y + b.h - 1 - 14 - y - 3 * 8) / 4, 36, 48);
 
     static constexpr Button order[16] = {Cross, Circle, Square, Triangle, Up, Down, Left, Right,
                                          L1, R1, L3, R3, Options, TouchClick, Share, PS};
     const int tileW = (bw - 24) / 4;
-    std::string missing;
     for (int k = 0; k < 16; ++k) {
         const Button button = order[k];
-        const int tx = bx + (k % 4) * (tileW + 8), ty = y + (k / 4) * 56;
+        const int tx = bx + (k % 4) * (tileW + 8), ty = y + (k / 4) * (tileH + 8);
         const bool known = v.test.connectedOnce();
         const bool readableButton = !known || (available & (1u << button));
         const bool ok = (v.test.verified() & (1u << button)) != 0;
         SDL_Color content = theme::White;
         if (!readableButton) {
             content = theme::Muted;
-            ui.dashedFrame(tx, ty, tileW, 48, theme::PanelLine);
-            if (!missing.empty()) missing += ", ";
-            missing += buttonName(button);
+            ui.dashedFrame(tx, ty, tileW, tileH, theme::PanelLine);
         } else if (ok) {
             content = theme::Mint;
-            ui.fill(tx, ty, tileW, 48, theme::TileOk);
-            ui.frame(tx, ty, tileW, 48, theme::TileOkLine);
+            ui.fill(tx, ty, tileW, tileH, theme::TileOk);
+            ui.frame(tx, ty, tileW, tileH, theme::TileOkLine);
         } else {
-            ui.fill(tx, ty, tileW, 48, theme::TilePending);
-            ui.frame(tx, ty, tileW, 48, theme::PanelLine);
+            ui.fill(tx, ty, tileW, tileH, theme::TilePending);
+            ui.frame(tx, ty, tileW, tileH, theme::PanelLine);
         }
-        if (readableButton && v.pad.connected && held(v.pad, button)) ui.frame(tx + 1, ty + 1, tileW - 2, 46, content);
+        if (readableButton && v.pad.connected && held(v.pad, button)) ui.frame(tx + 1, ty + 1, tileW - 2, tileH - 2, content);
         const bool icon = button <= Right || button == TouchClick;
         if (icon && readableButton) {
-            buttonIcon(ui, button, tx + tileW / 2.0f, ty + 24.0f, content);
+            buttonIcon(ui, button, tx + tileW / 2.0f, ty + tileH / 2.0f, content);
         } else {
             const char* label = button == TouchClick ? "Touch" : buttonName(button);
-            ui.text(tx + tileW / 2, ty + 24 - ui.fontHeight(17, true) / 2, label, style(17, content, true, Align::Center));
+            ui.text(tx + tileW / 2, ty + tileH / 2 - ui.fontHeight(17, true) / 2, label, style(17, content, true, Align::Center));
         }
     }
-    y += 4 * 56 - 8 + 16;
-#ifdef DS4_PS4
-    if (!missing.empty()) missing = "Share and PS are not readable on PS4";
-#else
-    if (!missing.empty()) missing += " not reported by this controller";
-#endif
-    if (!missing.empty()) ui.paragraph(bx, y, bw, missing, style(18, theme::Muted), ui.fontHeight(18));
 }
 
-constexpr const char* OutputNote = "Confirm the light, vibration and sound on the controller";
+constexpr const char* OutputNote = "Confirm the outputs on the controller";
+
+int outputHeight(Screen& ui) {
+    const int noteLines = static_cast<int>(ui.wrap(OutputNote, 440 - 38, 17).size());
+    return 2 + headHeight(ui) + 18 + 3 * ui.fontHeight(21) + 3 * 12 + noteLines * ui.fontHeight(17) + 18;
+}
 
 void outputPanel(Screen& ui, const ViewState& v, Box b) {
     const int bodyTop = panel(ui, b, "Output test");
@@ -601,6 +610,35 @@ void outputPanel(Screen& ui, const ViewState& v, Box b) {
     ui.paragraph(bx, y, bw, OutputNote, style(17, theme::Muted), ui.fontHeight(17));
 }
 
+// Pitch, yaw and roll of the model, in degrees from the last recenter.
+std::array<std::string, 3> angleTexts(const ViewState& v) {
+    float pitch = 0, yaw = 0, roll = 0;
+    v.model.angles(pitch, yaw, roll);
+    // Anything that rounds to zero shows as plain 0.0, not +0.0 or -0.0.
+    const auto text = [](float degrees) { return std::fabs(degrees) < 0.05f ? std::string("0.0°") : format("%+.1f°", degrees); };
+    return {text(pitch), text(yaw), text(roll)};
+}
+
+void orientationPanel(Screen& ui, const ViewState& v, Box b) {
+    const int bodyTop = panel(ui, b, "Orientation");
+#ifdef DS4_PS4
+    headRight(ui, b, "L3 + R3", theme::Muted);
+#else
+    headRight(ui, b, "C", theme::Muted);
+#endif
+    const int bx = b.x + 19, bw = b.w - 38;
+    const auto values = angleTexts(v);
+    static constexpr const char* names[3] = {"Pitch", "Yaw", "Roll"};
+    const int rowH = 9 + ui.fontHeight(26) + 9;
+    int y = bodyTop + 12;
+    for (int i = 0; i < 3; ++i) {
+        ui.text(bx, y + 9 + (ui.fontHeight(26) - ui.fontHeight(21)) / 2, names[i], style(21, theme::Muted));
+        ui.text(bx + bw, y + 9, values[i], style(26, v.pad.connected ? theme::White : theme::Muted, true, Align::Right));
+        ui.hline(bx, bx + bw - 1, y + rowH, theme::PanelLine);
+        y += rowH + 1;
+    }
+}
+
 void deviceTest(Screen& ui, const ViewState& v) {
     const int columnW = PageRight - 440 - 24 - PageLeft;
     const int panelW = (columnW - 24) / 2;
@@ -610,9 +648,13 @@ void deviceTest(Screen& ui, const ViewState& v) {
     stickPanel(ui, v, 1, {PageLeft + panelW + 24, Top, panelW, stickH});
     triggerPanel(ui, v, {PageLeft, Top + stickH + 24, panelW, bottomH});
     touchPanel(ui, v, {PageLeft + panelW + 24, Top + stickH + 24, panelW, bottomH});
-    // The output card is as tall as the trigger and touchpad cards beside it, bottoms aligned.
-    buttonsPanel(ui, v, {PageRight - 440, Top, 440, ContentHeight - 24 - bottomH});
-    outputPanel(ui, v, {PageRight - 440, Top + ContentHeight - bottomH, 440, bottomH});
+    // Right column: Output test on top, Buttons below it, and the orientation card as tall as the
+    // trigger and touchpad cards beside it, bottoms aligned.
+    const int outH = outputHeight(ui);
+    const int buttonsH = ContentHeight - bottomH - outH - 2 * 24;
+    outputPanel(ui, v, {PageRight - 440, Top, 440, outH});
+    buttonsPanel(ui, v, {PageRight - 440, Top + outH + 24, 440, buttonsH});
+    orientationPanel(ui, v, {PageRight - 440, Top + ContentHeight - bottomH, 440, bottomH});
 }
 
 // ---------- Report ----------
