@@ -113,7 +113,7 @@ struct NavLayout {
     int total = 0;
 };
 
-std::string tabLabel(int i, int active) { return (i == active ? "> " : "") + upper(TabNames[i]); }
+std::string tabLabel(int i, int) { return upper(TabNames[i]); }
 
 NavLayout navLayout(Screen& ui, int active) {
     NavLayout n;
@@ -134,6 +134,128 @@ NavLayout navLayout(Screen& ui, int active) {
     return n;
 }
 
+// ---------- Controls hints ----------
+// Shortcuts are drawn as the buttons on the pad: labelled keys (Options, L1, R1) and the
+// face buttons as icons, followed by what they do.
+
+enum class Key { Chip, Square, Triangle, Circle, Plus, Slash };
+
+struct Token {
+    Key key;
+    const char* text = "";
+};
+
+struct Hint {
+    std::vector<Token> tokens;
+    const char* action;
+};
+
+constexpr int KeySize = 30;
+
+// Draws (or only measures) one token centered on cy and returns the width it uses.
+int drawToken(Screen& ui, int x, int cy, const Token& token, bool draw) {
+    const int top = cy - KeySize / 2;
+    const float r = KeySize / 2.0f;
+    const float cx = x + r;
+    const float fy = static_cast<float>(cy);
+    switch (token.key) {
+        case Key::Chip: {
+            const int w = ui.measure(token.text, 18, true) + 22;
+            if (draw) {
+                ui.fill(x, top, w, KeySize, theme::Track);
+                ui.frame(x, top, w, KeySize, theme::Line);
+                ui.text(x + w / 2, cy - ui.fontHeight(18, true) / 2, token.text,
+                        style(18, theme::White, true, Align::Center));
+            }
+            return w;
+        }
+        case Key::Plus:
+        case Key::Slash: {
+            const char* mark = token.key == Key::Plus ? "+" : "/";
+            if (draw) ui.text(x + 8, cy - ui.fontHeight(21) / 2, mark, style(21, theme::Dim));
+            return ui.measure(mark, 21) + 16;
+        }
+        default: break;
+    }
+    if (draw) {
+        ui.disc(cx, fy, r, theme::Track);
+        ui.ring(cx, fy, r, 1.2f, theme::Line);
+        if (token.key == Key::Circle) {
+            ui.ring(cx, fy, 6.5f, 2.6f, theme::Red);
+        } else if (token.key == Key::Square) {
+            ui.polyline({{cx - 6, fy - 6}, {cx + 6, fy - 6}, {cx + 6, fy + 6}, {cx - 6, fy + 6}}, 2.6f, theme::Pink, true);
+        } else {
+            ui.polyline({{cx, fy - 7.5f}, {cx + 7.5f, fy + 5.5f}, {cx - 7.5f, fy + 5.5f}}, 2.6f, theme::Mint, true);
+        }
+    }
+    return KeySize;
+}
+
+int drawHint(Screen& ui, int x, int cy, const Hint& hint, bool draw) {
+    const int start = x;
+    for (const Token& token : hint.tokens) {
+        const bool glue = token.key == Key::Plus || token.key == Key::Slash;
+        x += drawToken(ui, x, cy, token, draw) + (glue ? 0 : 6);
+    }
+    x += 6;
+    if (draw) ui.text(x, cy - ui.fontHeight(21) / 2, hint.action, style(21, theme::Muted));
+    x += ui.measure(hint.action, 21);
+    return x - start;
+}
+
+#if defined(DS4_PS4) || defined(DS4_PS4_HINTS)
+const Token OptionsKey{Key::Chip, "Options"};
+const Token L1Key{Key::Chip, "L1"};
+const Token R1Key{Key::Chip, "R1"};
+const Token PlusKey{Key::Plus};
+const Token SlashKey{Key::Slash};
+const std::vector<Hint>& topHints() {
+    static const std::vector<Hint> hints{{{OptionsKey, PlusKey, L1Key, SlashKey, R1Key}, "Switch tab"}};
+    return hints;
+}
+const Hint& exitHint() {
+    static const Hint hint{{OptionsKey, PlusKey, {Key::Circle}}, "Exit"};
+    return hint;
+}
+const std::vector<Hint>& bottomHints() {
+    static const std::vector<Hint> hints{{{L1Key, PlusKey, R1Key}, "Lightbar & rumble"},
+                                         {{OptionsKey, PlusKey, {Key::Square}}, "Recenter 3D"},
+                                         {{OptionsKey, PlusKey, {Key::Triangle}}, "Next controller"}};
+    return hints;
+}
+#else
+const std::vector<Hint>& topHints() {
+    static const std::vector<Hint> hints{{{{Key::Chip, "Left"}, {Key::Slash}, {Key::Chip, "Right"}}, "Switch tab"}};
+    return hints;
+}
+const Hint& exitHint() {
+    static const Hint hint{{{Key::Chip, "Esc"}}, "Exit"};
+    return hint;
+}
+const std::vector<Hint>& bottomHints() {
+    static const std::vector<Hint> hints{{{{Key::Chip, "Space"}}, "Lightbar & rumble"},
+                                         {{{Key::Chip, "C"}}, "Recenter 3D"},
+                                         {{{Key::Chip, "Tab"}}, "Next controller"}};
+    return hints;
+}
+#endif
+
+constexpr int HintGap = 40;
+
+// Draws a row of hints starting at x (or only measures it) and returns its width.
+int drawHintRow(Screen& ui, int x, int cy, const std::vector<Hint>& hints, bool draw) {
+    const int start = x;
+    for (const Hint& hint : hints) x += drawHint(ui, x, cy, hint, draw) + HintGap;
+    return x - start - HintGap;
+}
+
+// Always-visible shortcuts on one line above the tabs, right-aligned.
+void topControls(Screen& ui) {
+    const auto& hints = topHints();
+    const int cy = 40 + ui.fontHeight(21) / 2;
+    drawHintRow(ui, PageRight - drawHintRow(ui, 0, cy, hints, false), cy, hints, true);
+}
+
 void header(Screen& ui, const ViewState& v) {
     // CSS line-height: 1 on the title box; center the font's taller line box inside it.
     ui.text(PageLeft, 40 - (ui.fontHeight(62, true) - 62) / 2, "DS4Health", style(62, theme::White, true));
@@ -146,13 +268,8 @@ void header(Screen& ui, const ViewState& v) {
             v.pad.connected ? format("Controller connected · Slot %d", v.pad.slot) : "Waiting for controller",
             style(21, accent));
 
-#ifdef DS4_PS4
-    const char* hint = "Options + L1 / R1 to switch";
-#else
-    const char* hint = "Left / Right to switch";
-#endif
-    ui.text(PageRight, 40, hint, style(21, theme::Muted, false, Align::Right));
     const NavLayout n = navLayout(ui, v.tab);
+    topControls(ui);
     ui.fill(n.x, n.y, n.total, n.h + 2, theme::Panel);
     ui.frame(n.x, n.y, n.total, n.h + 2, theme::PanelLine);
     for (int i = 0; i < TabCount; ++i) {
@@ -168,24 +285,11 @@ void header(Screen& ui, const ViewState& v) {
 }
 
 void footer(Screen& ui) {
-#ifdef DS4_PS4
-    const std::array<std::array<const char*, 2>, 4> items{{{"L1 + R1", "Lightbar & rumble"},
-                                                           {"Options + L1 / R1", "Switch tab"},
-                                                           {"Options + Square", "Recenter 3D"},
-                                                           {"Options + Triangle", "Next slot"}}};
-#else
-    const std::array<std::array<const char*, 2>, 4> items{{{"Space", "Lightbar & rumble"},
-                                                           {"Left / Right", "Switch tab"},
-                                                           {"C", "Recenter 3D"},
-                                                           {"Tab", "Next slot"}}};
-#endif
-    const int y = CanvasHeight - 34 - ui.fontHeight(21);
-    int x = PageLeft;
-    for (const auto& item : items) {
-        x += ui.text(x, y, item[0], style(21, theme::Blue, true));
-        x += ui.text(x, y, std::string("  ") + item[1], style(21, theme::Muted));
-        x += 40;
-    }
+    const int cy = CanvasHeight - 34 - ui.fontHeight(21) / 2;
+    drawHintRow(ui, PageLeft, cy, bottomHints(), true);
+    // Exit sits alone in the bottom-right corner.
+    const Hint& exit = exitHint();
+    drawHint(ui, PageRight - drawHint(ui, 0, cy, exit, false), cy, exit, true);
 }
 
 // ---------- Live ----------

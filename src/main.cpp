@@ -581,6 +581,20 @@ int run() {
                 if (trace) ds4Log("frame %llu: present", frame);
                 const Uint64 presentStart = SDL_GetPerformanceCounter();
                 stage("frame: SDL_RenderPresent");
+#ifndef DS4_PS4
+                // Desktop preview only: DS4_SCREENSHOT=<file.bmp> saves frame 25 and quits.
+                if (const char* shot = std::getenv("DS4_SCREENSHOT"); shot && frame == 25) {
+                    int w = 0, h = 0;
+                    SDL_GetRendererOutputSize(renderer, &w, &h);
+                    if (SDL_Surface* capture = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888)) {
+                        SDL_RenderReadPixels(renderer, nullptr, SDL_PIXELFORMAT_ARGB8888, capture->pixels, capture->pitch);
+                        SDL_SaveBMP(capture, shot);
+                        SDL_FreeSurface(capture);
+                        ds4Log("screenshot saved to %s (%dx%d)", shot, w, h);
+                    }
+                    running = false;
+                }
+#endif
                 SDL_RenderPresent(renderer);
 #ifdef DS4_PS4
                 stage("frame: SDL_UpdateWindowSurface");
