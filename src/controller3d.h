@@ -19,8 +19,6 @@ public:
     void update(const PadState& pad);
     // Makes the current physical orientation the new neutral pose.
     void recenter();
-    // Switches between the dark and the white look (done together with every recenter).
-    void toggleLook();
     // Lights the model's lightbar with the color the app last sent to the controller. Until a color
     // is set the lightbar shows the controller's default player color; with no controller it is off.
     void setLight(SDL_Color color);
@@ -28,6 +26,9 @@ public:
     // Current attitude of the model in degrees, relative to the last recenter. Pitch is positive
     // nose up, yaw positive turning left, roll positive right side down.
     void angles(float& pitch, float& yaw, float& roll) const;
+    // How much of each axis has been swept since the last recenter, 0 to 1 (15 degree steps:
+    // pitch over -90..90, yaw and roll over the full turn).
+    void coverage(float& pitch, float& yaw, float& roll) const;
     void draw(SDL_Renderer* renderer, const PadState& pad, int x, int y, int width, int height);
 
 private:

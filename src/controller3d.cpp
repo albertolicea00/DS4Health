@@ -615,6 +615,9 @@ struct Controller3D::Impl {
     bool hasLastInput = false;
     bool customLight = false;
     bool whiteShell = false;  // Chosen once, in load().
+    std::array<bool, 12> pitchSeen{};
+    std::array<bool, 24> yawSeen{};
+    std::array<bool, 24> rollSeen{};
     SDL_Color lightColor{0, 0, 0, 255};
     bool lightDirty = true;
     PadState lastInput{};
@@ -1076,7 +1079,29 @@ bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory, SDL_
     return true;
 }
 
-void Controller3D::update(const PadState& pad) { impl->updateOrientation(pad); }
+void Controller3D::update(const PadState& pad) {
+    impl->updateOrientation(pad);
+    if (!pad.connected) return;
+    float pitch, yaw, roll;
+    angles(pitch, yaw, roll);
+    auto mark = [](auto& seen, float degrees, float low, float step) {
+        const int bins = static_cast<int>(seen.size());
+        const int index = static_cast<int>(std::floor((degrees - low) / step));
+        seen[static_cast<std::size_t>(std::clamp(index, 0, bins - 1))] = true;
+    };
+    mark(impl->pitchSeen, pitch, -90.0f, 15.0f);
+    mark(impl->yawSeen, yaw, -180.0f, 15.0f);
+    mark(impl->rollSeen, roll, -180.0f, 15.0f);
+}
+
+void Controller3D::coverage(float& pitch, float& yaw, float& roll) const {
+    auto share = [](const auto& seen) {
+        return static_cast<float>(std::count(seen.begin(), seen.end(), true)) / static_cast<float>(seen.size());
+    };
+    pitch = share(impl->pitchSeen);
+    yaw = share(impl->yawSeen);
+    roll = share(impl->rollSeen);
+}
 
 void Controller3D::angles(float& pitch, float& yaw, float& roll) const {
     const Quaternion& q = impl->orientation;
@@ -1101,12 +1126,10 @@ void Controller3D::clearLight() {
     impl->lightDirty = true;
 }
 
-void Controller3D::toggleLook() {
-    impl->whiteShell = !impl->whiteShell;
-    ds4Log("3D controller look: %s shell", impl->whiteShell ? "white" : "dark");
-}
-
 void Controller3D::recenter() {
+    impl->pitchSeen.fill(false);
+    impl->yawSeen.fill(false);
+    impl->rollSeen.fill(false);
     impl->orientation = {};
     impl->hasGravityReference = false;
     impl->hasAttitudeReference = false;

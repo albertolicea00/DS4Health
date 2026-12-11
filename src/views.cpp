@@ -220,7 +220,7 @@ const Hint& exitHint() {
 }
 const std::vector<Hint>& bottomHints() {
     static const std::vector<Hint> hints{{{L1Key, PlusKey, R1Key}, "Lightbar, rumble & sound"},
-                                         {{{Key::Chip, "L3"}, PlusKey, {Key::Chip, "R3"}}, "Switch & Recenter 3D"}};
+                                         {{{Key::Chip, "L3"}, PlusKey, {Key::Chip, "R3"}}, "Recenter 3D"}};
     return hints;
 }
 #else
@@ -234,7 +234,7 @@ const Hint& exitHint() {
 }
 const std::vector<Hint>& bottomHints() {
     static const std::vector<Hint> hints{{{{Key::Chip, "Space"}}, "Lightbar, rumble & sound"},
-                                         {{{Key::Chip, "C"}}, "Switch & Recenter 3D"}};
+                                         {{{Key::Chip, "C"}}, "Recenter 3D"}};
     return hints;
 }
 #endif
@@ -320,7 +320,6 @@ void live(Screen& ui, const ViewState& v) {
         ui.text(cx, stripTop + 6 + ui.fontHeight(17) + 4, angles[i],
                 style(30, v.pad.connected ? theme::White : theme::Muted, true));
     }
-    ui.hline(b.x + 1, b.x + b.w - 2, stripTop + stripH, theme::PanelLine);
     bodyTop = stripTop + stripH + 1;
 
     constexpr int LineHeight = 34;
@@ -636,6 +635,17 @@ void orientationPanel(Screen& ui, const ViewState& v, Box b) {
         ui.text(bx + bw, y + 9, values[i], style(26, v.pad.connected ? theme::White : theme::Muted, true, Align::Right));
         ui.hline(bx, bx + bw - 1, y + rowH, theme::PanelLine);
         y += rowH + 1;
+    }
+    // Hint: how much of the full turn each axis has covered since the last recenter.
+    float cover[3] = {0, 0, 0};
+    v.model.coverage(cover[0], cover[1], cover[2]);
+    const bool done = cover[0] >= 0.9f && cover[1] >= 0.9f && cover[2] >= 0.9f;
+    if (done) {
+        ui.text(bx, y + 8, "Pitch, yaw and roll fully covered", style(17, theme::Mint));
+    } else {
+        ui.text(bx, y + 8, format("Covered  Pitch %d%%  Yaw %d%%  Roll %d%%", static_cast<int>(cover[0] * 100),
+                                  static_cast<int>(cover[1] * 100), static_cast<int>(cover[2] * 100)),
+                style(17, theme::Muted));
     }
 }
 
