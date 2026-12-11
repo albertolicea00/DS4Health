@@ -201,6 +201,55 @@ void computeNormals(Mesh& mesh) {
     }
 }
 
+// Splits every triangle in four and pushes the new edge midpoints onto the surface that the
+// smooth normals describe (Phong tessellation): each endpoint's tangent plane pulls the midpoint
+// toward it. Curved parts such as the grips get rounder outlines, while edges whose normals
+// disagree strongly (real creases) are left straight. Normals are recomputed afterwards.
+void subdivide(Mesh& mesh, float strength) {
+    computeNormals(mesh);
+    std::map<std::array<long long, 3>, int> weld;
+    std::vector<int> canonical(mesh.vertices.size());
+    for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
+        const Vec3 v = mesh.vertices[i];
+        const std::array<long long, 3> key{std::llround(v.x * 1e5), std::llround(v.y * 1e5), std::llround(v.z * 1e5)};
+        canonical[i] = weld.emplace(key, static_cast<int>(i)).first->second;
+    }
+    std::vector<Vec3> vertexNormal(mesh.vertices.size());
+    for (std::size_t t = 0; t < mesh.triangles.size(); ++t)
+        for (int k = 0; k < 3; ++k) vertexNormal[canonical[mesh.triangles[t][k]]] = mesh.normals[t][k];
+
+    std::map<std::pair<int, int>, int> midpoints;
+    auto midpoint = [&](int a, int b) {
+        const int ca = canonical[a], cb = canonical[b];
+        const auto key = std::make_pair(std::min(ca, cb), std::max(ca, cb));
+        const auto found = midpoints.find(key);
+        if (found != midpoints.end()) return found->second;
+        const Vec3 pa = mesh.vertices[ca], pb = mesh.vertices[cb];
+        const Vec3 na = vertexNormal[ca], nb = vertexNormal[cb];
+        const Vec3 m = (pa + pb) * 0.5f;
+        Vec3 position = m;
+        if (std::abs(dot(na, nb)) > 0.7f) {
+            const Vec3 qa = m - na * dot(m - pa, na);
+            const Vec3 qb = m - nb * dot(m - pb, nb);
+            position = m + ((qa + qb) * 0.5f - m) * strength;
+        }
+        mesh.vertices.push_back(position);
+        const int index = static_cast<int>(mesh.vertices.size()) - 1;
+        midpoints.emplace(key, index);
+        return index;
+    };
+    std::vector<std::array<int, 3>> refined;
+    refined.reserve(mesh.triangles.size() * 4);
+    for (const auto& tri : mesh.triangles) {
+        const int ab = midpoint(tri[0], tri[1]), bc = midpoint(tri[1], tri[2]), ca = midpoint(tri[2], tri[0]);
+        refined.push_back({tri[0], ab, ca});
+        refined.push_back({ab, tri[1], bc});
+        refined.push_back({ca, bc, tri[2]});
+        refined.push_back({ab, bc, ca});
+    }
+    mesh.triangles = std::move(refined);
+}
+
 enum class Symbol { None, Cross, Circle, Square, Triangle };
 
 Symbol symbolFor(const std::string& name) {
@@ -940,6 +989,10 @@ bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory, SDL_
         if (!loadObj(impl->assetDirectory + "/" + file, mesh)) {
             ds4Log("3D controller mesh missing or invalid: %s", file);
             continue;
+        }
+        // Rounder silhouettes on the big curved parts (the model is low-poly there).
+        if (mesh.name == "top_shell.obj" || mesh.name == "bottom_shell.obj") {
+            subdivide(mesh, 0.85f);
         }
         computeNormals(mesh);
         if (symbolFor(mesh.name) != Symbol::None) {
