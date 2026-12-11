@@ -333,7 +333,10 @@ Output Pad::rumble(Uint32 now) {
 }
 
 Output Pad::speaker() {
-    if (handle < 0 || !wasConnected || user < 0) return Output::Unavailable;
+    if (handle < 0 || !wasConnected || user < 0) {
+        ds4Log("audio: speaker unavailable (handle=%d connected=%d user=%d)", handle, wasConnected ? 1 : 0, user);
+        return Output::Unavailable;
+    }
     stopTone();  // Wait for a tone that is still playing.
     // The controller speaker is its own audio port (SCE_AUDIO_OUT_PORT_TYPE_PADSPK = 4, not in the
     // OpenOrbis header): mono, signed 16-bit, 48 kHz, 256-sample grains.
@@ -356,6 +359,7 @@ Output Pad::speaker() {
         constexpr int Fade = Rate / 100;        // 10 ms in and out of each note
         int16_t buffer[Grain];
         int errors = 0;
+        int firstError = 0;
         for (int start = 0; start < Total && !toneStop; start += Grain) {
             for (int i = 0; i < Grain; ++i) {
                 const int n = start + i;
@@ -368,12 +372,14 @@ Output Pad::speaker() {
                 if (length - local < Fade) gain *= static_cast<float>(length - local) / Fade;
                 buffer[i] = n < Total ? static_cast<int16_t>(32767.0f * gain * std::sin(TwoPi * hz * local / Rate)) : 0;
             }
-            if (sceAudioOutOutput(port, buffer) < 0) ++errors;
+            const int out = sceAudioOutOutput(port, buffer);
+            if (out < 0 && errors++ == 0) firstError = out;
         }
         for (int i = 0; i < Grain; ++i) buffer[i] = 0;
         sceAudioOutOutput(port, buffer);
         const int r = sceAudioOutClose(port);
-        ds4Log("audio: tone finished, output errors=%d close -> 0x%08x", errors, static_cast<unsigned>(r));
+        ds4Log("audio: tone finished, output errors=%d (first 0x%08x) close -> 0x%08x", errors,
+               static_cast<unsigned>(firstError), static_cast<unsigned>(r));
     });
     return Output::Accepted;
 }
