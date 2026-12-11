@@ -410,7 +410,8 @@ void triggerPanel(Screen& ui, const ViewState& v, Box b) {
     headRight(ui, b, "press fully, release", theme::Muted);
     const int bx = b.x + 19, by = bodyTop + 18;
     const int bw = b.w - 38, bh = b.y + b.h - 19 - by;
-    const int rowH = 28;
+    const int rowH = 40;
+    const int barH = 34;
     const int noteH = ui.fontHeight(18);
     int y = by + (bh - (rowH * 2 + 18 * 2 + noteH)) / 2;
     std::string note = "Press each trigger fully, then release";
@@ -427,10 +428,9 @@ void triggerPanel(Screen& ui, const ViewState& v, Box b) {
         ui.text(rangeX, textY, t.seen ? format("%d – %d", t.min, t.max) : "—", style(22, t.seen ? theme::White : theme::Muted));
         const int barX = bx + 44 + 18;
         const int barW = rangeX - 18 - barX;
-        ui.fill(barX, cy - 11, barW, 22, theme::Track);
-        const SDL_Color fill = status == Status::Pass ? theme::Mint : status == Status::Warn ? theme::Amber : theme::Blue;
-        ui.fill(barX, cy - 11, barW * t.max / 255, 22, fill);
-        if (v.pad.connected) ui.fill(barX + barW * v.pad.triggers[i] / 255 - 1, cy - 11, 2, 22, theme::White);
+        ui.fill(barX, cy - barH / 2, barW, barH, theme::Track);
+        ui.fill(barX, cy - barH / 2, barW * t.max / 255, barH, theme::Red);
+        if (v.pad.connected) ui.fill(barX + barW * v.pad.triggers[i] / 255 - 1, cy - barH / 2, 3, barH, theme::White);
         if (status == Status::Warn) {
             note = t.max < 250 ? format("%s does not reach full press (%d%%)", i == 0 ? "L2" : "R2", t.max * 100 / 255)
                                : format("%s does not return to zero", i == 0 ? "L2" : "R2");
