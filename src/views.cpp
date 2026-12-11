@@ -52,8 +52,9 @@ bool blinkOn(Uint32 now, Uint32 period) { return now % period < period / 2; }
 int headHeight(Screen& ui) { return 24 + ui.fontHeight(19); }
 
 // Panel with a terminal-style title bar. Returns the y of the body's top edge.
-int panel(Screen& ui, Box b, const std::string& title) {
-    ui.fill(b.x, b.y, b.w, b.h, theme::Panel);
+// opacity below 255 lets whatever was drawn behind (the 3D controller) show through the card.
+int panel(Screen& ui, Box b, const std::string& title, Uint8 opacity = 255) {
+    ui.fill(b.x, b.y, b.w, b.h, opacity == 255 ? theme::Panel : withAlpha(theme::Panel, opacity));
     ui.frame(b.x, b.y, b.w, b.h, theme::PanelLine);
     const int hh = headHeight(ui);
     ui.text(b.x + 19, b.y + 13, upper(title), style(19, theme::Muted, false, Align::Left, HeadSpacing));
@@ -297,10 +298,8 @@ void footer(Screen& ui) {
 // ---------- Live ----------
 
 void live(Screen& ui, const ViewState& v) {
-    v.model.draw(ui.renderer(), v.pad, PageLeft, Top + 26, 1228, 768);
-
     const Box b{PageRight - 540, Top, 540, ContentHeight};
-    const int bodyTop = panel(ui, b, "Live inputs");
+    const int bodyTop = panel(ui, b, "Live inputs", 150);
     // REC indicator: blinking red dot.
     const int recRight = b.x + b.w - 19;
     const int recWidth = ui.measure("REC", 19, false, HeadSpacing);
@@ -773,6 +772,9 @@ int tabAt(Screen& ui, int activeTab, int x, int y) {
 
 void drawFrame(Screen& ui, const ViewState& v) {
     ui.fill(0, 0, CanvasWidth, CanvasHeight, theme::Background);
+    // The 3D controller goes first, over the background only: whatever it overlaps (title, hints,
+    // panels) is drawn on top of it.
+    if (v.tab == TabLive) v.model.draw(ui.renderer(), v.pad, 0, 0, CanvasWidth, CanvasHeight);
     header(ui, v);
     switch (v.tab) {
         case TabLive: live(ui, v); break;

@@ -14,14 +14,28 @@
 #include <vector>
 
 namespace {
-constexpr int ImageWidth = 800;
-constexpr int ImageHeight = 500;
+// The model is drawn behind the whole interface and its image covers the whole 1920 x 1080
+// screen, so a grip may pass behind the title, hints or panels but is never cut by a frame. Only
+// the area the model actually occupies is cleared, smoothed, scaled and uploaded each frame.
+constexpr int ImageWidth = 1250;
+constexpr int ImageHeight = 704;
 // The rasterized image is scaled to this size with bilinear filtering before it is uploaded, so
 // the renderer copies it 1:1 instead of stretching it with nearest-neighbour sampling (which
 // duplicates some rows and columns and makes edges look jagged). Matches the Live tab's view.
-constexpr int OutputWidth = 1228;
-constexpr int OutputHeight = 768;
+constexpr int OutputWidth = 1920;
+constexpr int OutputHeight = 1080;
 constexpr float Pi = 3.14159265358979323846f;
+
+// Half-open pixel rectangle of the raster image.
+struct Box {
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    bool empty() const { return x1 <= x0 || y1 <= y0; }
+};
+Box unite(Box a, Box b) {
+    if (a.empty()) return b;
+    if (b.empty()) return a;
+    return {std::min(a.x0, b.x0), std::min(a.y0, b.y0), std::max(a.x1, b.x1), std::max(a.y1, b.y1)};
+}
 
 struct Vec3 {
     float x = 0, y = 0, z = 0;
@@ -476,6 +490,7 @@ struct Controller3D::Impl {
     std::vector<Vec3> world;
     std::vector<ScreenPoint> projected;
     std::vector<Uint32> smoothed;
+    Box drawn{0, 0, ImageWidth, ImageHeight};  // Area written last frame (everything, until the first).
     std::vector<Uint32> scaled;
     std::vector<Uint32> widened;  // Source rows already scaled to the output width.
     std::vector<std::pair<int, int>> columns, rows;  // Source index and 8-bit weight per output pixel.
@@ -596,15 +611,19 @@ struct Controller3D::Impl {
     // Cheap anti-aliasing: on silhouettes and part boundaries (a depth jump) and on material
     // boundaries (a brightness jump, e.g. a flush touchpad or button edge) the pixel is blended
     // with its four neighbours, softening the stair steps.
-    void smoothEdges() {
-        smoothed.assign(pixels.begin(), pixels.end());
+    void smoothEdges(const Box& win) {
+        smoothed.resize(pixels.size());
+        for (int y = win.y0; y < win.y1; ++y) {
+            const std::size_t row = static_cast<std::size_t>(y) * ImageWidth;
+            std::copy(pixels.begin() + row + win.x0, pixels.begin() + row + win.x1, smoothed.begin() + row + win.x0);
+        }
         constexpr float Jump = 0.02f;
         constexpr int Contrast = 14;  // Brightness difference (0-255) that counts as an edge.
         auto luma = [](Uint32 c) {
             return static_cast<int>((((c >> 16) & 0xFF) * 2 + ((c >> 8) & 0xFF) * 5 + (c & 0xFF)) >> 3);
         };
-        for (int y = 1; y < ImageHeight - 1; ++y) {
-            for (int x = 1; x < ImageWidth - 1; ++x) {
+        for (int y = std::max(1, win.y0); y < std::min(ImageHeight - 1, win.y1); ++y) {
+            for (int x = std::max(1, win.x0); x < std::min(ImageWidth - 1, win.x1); ++x) {
                 const std::size_t i = static_cast<std::size_t>(y) * ImageWidth + x;
                 const float d = depth[i];
                 const bool depthEdge = std::abs(d - depth[i - 1]) >= Jump || std::abs(d - depth[i + 1]) >= Jump ||
@@ -629,11 +648,15 @@ struct Controller3D::Impl {
                 smoothed[i] = 0xFF000000u | ((r / 8) << 16) | ((g / 8) << 8) | (b / 8);
             }
         }
-        pixels.swap(smoothed);
+        for (int y = win.y0; y < win.y1; ++y) {
+            const std::size_t row = static_cast<std::size_t>(y) * ImageWidth;
+            std::copy(smoothed.begin() + row + win.x0, smoothed.begin() + row + win.x1, pixels.begin() + row + win.x0);
+        }
     }
 
     // Bilinear scale from the raster size to the output size, in 8-bit fixed point.
-    void upscale() {
+    // Scales only the part of the image in win; returns the output rectangle it wrote.
+    SDL_Rect upscale(const Box& win) {
         if (columns.empty()) {
             auto table = [](int out, int in, std::vector<std::pair<int, int>>& entries) {
                 entries.resize(out);
@@ -652,23 +675,31 @@ struct Controller3D::Impl {
             const Uint32 g = (((a & 0x00FF00u) * (256 - f) + (b & 0x00FF00u) * f) >> 8) & 0x00FF00u;
             return 0xFF000000u | rb | g;
         };
+        const auto outLow = [](int v, int in, int out) { return std::max(0, v * out / in - 2); };
+        const auto outHigh = [](int v, int in, int out, int limit) { return std::min(limit, (v * out + in - 1) / in + 2); };
+        const int ox0 = outLow(win.x0, ImageWidth, OutputWidth), ox1 = outHigh(win.x1, ImageWidth, OutputWidth, OutputWidth);
+        const int oy0 = outLow(win.y0, ImageHeight, OutputHeight), oy1 = outHigh(win.y1, ImageHeight, OutputHeight, OutputHeight);
+        const SDL_Rect result{ox0, oy0, ox1 - ox0, oy1 - oy0};
+        if (result.w <= 0 || result.h <= 0) return result;
         // Two passes: each source row is widened once, then output rows blend two widened rows.
         widened.resize(static_cast<std::size_t>(OutputWidth) * ImageHeight);
-        for (int y = 0; y < ImageHeight; ++y) {
+        const int sy0 = rows[oy0].first, sy1 = std::min(ImageHeight - 1, rows[oy1 - 1].first + 1);
+        for (int y = sy0; y <= sy1; ++y) {
             const Uint32* in = pixels.data() + static_cast<std::size_t>(y) * ImageWidth;
             Uint32* out = widened.data() + static_cast<std::size_t>(y) * OutputWidth;
-            for (int x = 0; x < OutputWidth; ++x) {
+            for (int x = ox0; x < ox1; ++x) {
                 const auto [sx, fx] = columns[x];
                 out[x] = lerp(in[sx], in[sx + 1], fx);
             }
         }
-        for (int y = 0; y < OutputHeight; ++y) {
+        for (int y = oy0; y < oy1; ++y) {
             const auto [sy, fy] = rows[y];
             const Uint32* top = widened.data() + static_cast<std::size_t>(sy) * OutputWidth;
             const Uint32* bottom = top + OutputWidth;
             Uint32* out = scaled.data() + static_cast<std::size_t>(y) * OutputWidth;
-            for (int x = 0; x < OutputWidth; ++x) out[x] = lerp(top[x], bottom[x], fy);
+            for (int x = ox0; x < ox1; ++x) out[x] = lerp(top[x], bottom[x], fy);
         }
+        return result;
     }
 
     bool render(const PadState& pad) {
@@ -689,16 +720,22 @@ struct Controller3D::Impl {
         lastRenderedOrientation = orientation;
         hasLastInput = true;
         const Uint32 clear = pack(format, background.r, background.g, background.b, background.a);
-        std::fill(pixels.begin(), pixels.end(), clear);
-        std::fill(depth.begin(), depth.end(), -1.0e9f);
+        // Everything outside last frame's area is still clear; only that area needs clearing.
+        for (int y = drawn.y0; y < drawn.y1; ++y) {
+            const std::size_t row = static_cast<std::size_t>(y) * ImageWidth;
+            std::fill(pixels.begin() + row + drawn.x0, pixels.begin() + row + drawn.x1, clear);
+            std::fill(depth.begin() + row + drawn.x0, depth.begin() + row + drawn.x1, -1.0e9f);
+        }
+        float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
 
         const Vec3 cameraDirection = normalized({0.0f, 0.94f, 0.34f});
         const Vec3 screenUp = normalized({0.0f, 0.34f, -0.94f});
         constexpr float cameraDistance = 2.5f;
-        // At rest the model spans about y = 53..546 of the 500 px image, so the grips fall off the
-        // bottom. Scale it down a little and lift it so the whole controller fits with a margin.
-        constexpr float focal = 0.95f * 925.0f * ImageWidth / 800.0f;
-        constexpr float centerShift = 47.0f;
+        // The image now covers the whole screen at 1.536 canvas pixels per image pixel. These keep
+        // the model the size it had and centered at canvas (678, 497).
+        constexpr float focal = 0.95f * 925.0f;
+        constexpr float centerShiftX = 184.0f;
+        constexpr float centerShift = 28.0f;
         const Vec3 camera = cameraDirection * cameraDistance;
         // Studio lighting: a key light from the upper left, a cool fill from the right and a
         // rim term on surfaces turning away from the viewer.
@@ -726,7 +763,11 @@ struct Controller3D::Impl {
                 const float z = dot(p, cameraDirection);
                 const float s = focal / std::max(0.5f, cameraDistance - z);
                 world[i] = p;
-                projected[i] = {ImageWidth * 0.5f + p.x * s, ImageHeight * 0.5f - centerShift - dot(p, screenUp) * s, z};
+                projected[i] = {ImageWidth * 0.5f - centerShiftX + p.x * s, ImageHeight * 0.5f - centerShift - dot(p, screenUp) * s, z};
+                minX = std::min(minX, projected[i].x);
+                maxX = std::max(maxX, projected[i].x);
+                minY = std::min(minY, projected[i].y);
+                maxY = std::max(maxY, projected[i].y);
             }
             auto light = [&](Vec3 p, Vec3 modelNormal) {
                 Vec3 n = rotate(orientation, localRotation(pose, modelNormal));
@@ -785,9 +826,20 @@ struct Controller3D::Impl {
                              shade(world[triangle[2]], normals[2]));
             }
         }
-        smoothEdges();
-        upscale();
-        return SDL_UpdateTexture(texture, nullptr, scaled.data(), OutputWidth * static_cast<int>(sizeof(Uint32))) == 0;
+        Box now{};
+        if (maxX >= minX && maxY >= minY) {
+            now = {std::max(0, static_cast<int>(std::floor(minX)) - 3), std::max(0, static_cast<int>(std::floor(minY)) - 3),
+                   std::min(ImageWidth, static_cast<int>(std::ceil(maxX)) + 4),
+                   std::min(ImageHeight, static_cast<int>(std::ceil(maxY)) + 4)};
+        }
+        const Box window = unite(now, drawn);
+        drawn = now;
+        if (window.empty()) return true;
+        smoothEdges(window);
+        const SDL_Rect area = upscale(window);
+        if (area.w <= 0 || area.h <= 0) return true;
+        const Uint32* origin = scaled.data() + static_cast<std::size_t>(area.y) * OutputWidth + area.x;
+        return SDL_UpdateTexture(texture, &area, origin, OutputWidth * static_cast<int>(sizeof(Uint32))) == 0;
     }
 };
 
@@ -862,6 +914,7 @@ bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory, SDL_
     }
     impl->pixels.resize(static_cast<std::size_t>(ImageWidth) * ImageHeight);
     impl->depth.resize(static_cast<std::size_t>(ImageWidth) * ImageHeight);
+    impl->smoothed.resize(static_cast<std::size_t>(ImageWidth) * ImageHeight);
     impl->ready = true;
     ds4Log("3D controller loaded: %d meshes from %s", static_cast<int>(impl->meshes.size()), assetDirectory);
     return true;
