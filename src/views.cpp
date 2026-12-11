@@ -222,10 +222,6 @@ const std::vector<Hint>& bottomHints() {
                                          {{{Key::Chip, "L3"}, PlusKey, {Key::Chip, "R3"}}, "Recenter 3D"}};
     return hints;
 }
-const Hint& nextControllerHint() {
-    static const Hint hint{{OptionsKey, PlusKey, {Key::Triangle}}, "Next controller"};
-    return hint;
-}
 #else
 const std::vector<Hint>& topHints() {
     static const std::vector<Hint> hints{{{{Key::Chip, "Left"}, {Key::Slash}, {Key::Chip, "Right"}}, "Switch tab"}};
@@ -239,10 +235,6 @@ const std::vector<Hint>& bottomHints() {
     static const std::vector<Hint> hints{{{{Key::Chip, "Space"}}, "Lightbar, rumble & sound"},
                                          {{{Key::Chip, "C"}}, "Recenter 3D"}};
     return hints;
-}
-const Hint& nextControllerHint() {
-    static const Hint hint{{{Key::Chip, "Tab"}}, "Next controller"};
-    return hint;
 }
 #endif
 
@@ -293,13 +285,13 @@ void header(Screen& ui, const ViewState& v) {
 void footer(Screen& ui) {
     const int cy = CanvasHeight - 34 - ui.fontHeight(21) / 2;
     drawHintRow(ui, PageLeft, cy, bottomHints(), true);
-    // Bottom-right corner, on every screen: Next controller first, then Exit in the corner.
-    const Hint& next = nextControllerHint();
+    // Bottom-right corner, on every screen: Exit.
+    // Options + Triangle (next controller, see main.cpp) is deliberately not shown here: the PS4
+    // ties each controller to a signed-in user, and the system asks which user a newly connected
+    // controller belongs to, so in practice the app only ever sees one pad. The shortcut stays
+    // active for the rare case of two users each holding a controller; it is documented in the README.
     const Hint& exit = exitHint();
-    const int exitWidth = drawHint(ui, 0, cy, exit, false);
-    const int nextWidth = drawHint(ui, 0, cy, next, false);
-    drawHint(ui, PageRight - exitWidth - HintGap - nextWidth, cy, next, true);
-    drawHint(ui, PageRight - exitWidth, cy, exit, true);
+    drawHint(ui, PageRight - drawHint(ui, 0, cy, exit, false), cy, exit, true);
 }
 
 // ---------- Live ----------

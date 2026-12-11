@@ -65,6 +65,8 @@ unsigned comboActions(const PadState& s) {
     if (held(s, Options)) {
         if (held(s, L1)) actions |= PrevTab;
         if (held(s, R1)) actions |= NextTab;
+        // Hidden shortcut (not shown on screen): next signed-in user's controller. It only matters
+        // when two signed-in users each have a controller; see the README.
         if (held(s, Triangle)) actions |= NextSlot;
         if (held(s, Cross)) actions |= Restart;
         if (held(s, Circle)) actions |= Exit;

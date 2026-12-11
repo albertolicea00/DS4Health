@@ -16,7 +16,7 @@ The 1080p interface has four tabs:
 | **Options + L1 / R1** | Previous or next tab. |
 | **L1 + R1** | Cycle lightbar colors, pulse rumble for about 230 ms and play a short two-note tone on the controller speaker. |
 | **L3 + R3** | Recenter the 3D controller. |
-| **Options + Triangle** | Select the next connected signed-in user slot. |
+| **Options + Triangle** | Hidden shortcut (not shown on screen): select the next signed-in user's controller. The PS4 ties each controller to a user and asks which user a newly connected controller belongs to, so the app normally sees a single controller and this does nothing. It only matters when two signed-in users each have a controller connected. |
 | **Options + Cross** | Restart the test. |
 | **Options + Circle** | Close the app. Pressing the PS button also closes it after a second in the background, because the system would otherwise hang the console while ending it. |
 
