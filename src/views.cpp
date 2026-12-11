@@ -572,12 +572,11 @@ void buttonsPanel(Screen& ui, const ViewState& v, Box b) {
     if (!missing.empty()) ui.paragraph(bx, y, bw, missing, style(18, theme::Muted), ui.fontHeight(18));
 }
 
-constexpr int DotSize = 24;
 constexpr const char* OutputNote = "Confirm the light, vibration and sound on the controller";
 
 int outputHeight(Screen& ui) {
     const int noteLines = static_cast<int>(ui.wrap(OutputNote, 440 - 38, 17).size());
-    return 2 + headHeight(ui) + 18 + 3 * ui.fontHeight(21) + 3 * 12 + DotSize + 12 + noteLines * ui.fontHeight(17) + 18;
+    return 2 + headHeight(ui) + 18 + 3 * ui.fontHeight(21) + 3 * 12 + noteLines * ui.fontHeight(17) + 18;
 }
 
 void outputPanel(Screen& ui, const ViewState& v, Box b) {
@@ -607,19 +606,12 @@ void outputPanel(Screen& ui, const ViewState& v, Box b) {
     auto speaker = result(v.output.speaker, "Sent · 1.1 s");
     ui.text(bx + bw, y, speaker.first, style(21, speaker.second, true, Align::Right));
     y += fh + 12;
-    ui.text(bx, y, "Lightbar", style(21, theme::White));
+    if (v.output.lightIndex >= 0) ui.fill(bx, y + (fh - 20) / 2, 20, 20, lights[v.output.lightIndex % 4]);
+    else ui.frame(bx, y + (fh - 20) / 2, 20, 20, theme::PanelLine);
+    ui.text(bx + 32, y, "Lightbar", style(21, theme::White));
     auto led = result(v.output.led, std::string("Sent · ") + lightColorName(v.output.lightIndex));
     ui.text(bx + bw, y, led.first, style(21, led.second, true, Align::Right));
     y += fh + 12;
-    // One dot per lightbar color: filled once sent, outlined until then, ringed for the latest.
-    for (int c = 0; c < 4; ++c) {
-        const float cx = bx + DotSize / 2.0f + c * (DotSize + 14), cy = y + DotSize / 2.0f;
-        const bool sent = (v.output.lightSent >> c) & 1u;
-        if (sent) ui.disc(cx, cy, DotSize / 2.0f, lights[c]);
-        else ui.ring(cx, cy, DotSize / 2.0f - 1, 1.5f, withAlpha(lights[c], 110));
-        if (c == v.output.lightIndex) ui.ring(cx, cy, DotSize / 2.0f + 4, 2.0f, theme::White);
-    }
-    y += DotSize + 12;
     ui.paragraph(bx, y, bw, OutputNote, style(17, theme::Muted), ui.fontHeight(17));
 }
 

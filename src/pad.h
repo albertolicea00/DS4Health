@@ -122,6 +122,9 @@ private:
     std::thread toneThread;
     std::atomic<bool> toneStop{false};
     void stopTone();
+    void closeSpeaker();
+    int speakerPort = -1;  // Kept open between tones: the system does not hand ports back on close.
+    int speakerUser = -1;
     void close();
 #else
     SDL_GameController* controller = nullptr;

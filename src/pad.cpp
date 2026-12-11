@@ -76,8 +76,17 @@ void Pad::stopTone() {
     if (toneThread.joinable()) toneThread.join();
 }
 
-void Pad::close() {
+void Pad::closeSpeaker() {
     stopTone();
+    if (speakerPort < 0) return;
+    const int r = sceAudioOutClose(speakerPort);
+    ds4Log("audio: close pad speaker port 0x%08x -> 0x%08x", static_cast<unsigned>(speakerPort), static_cast<unsigned>(r));
+    speakerPort = -1;
+    speakerUser = -1;
+}
+
+void Pad::close() {
+    closeSpeaker();
     if (handle >= 0) ds4Log("closing pad handle; slot=%d owned=%d", slot + 1, ownsHandle ? 1 : 0);
     stopOutputs();
     if (handle >= 0 && ownsHandle) {
@@ -347,10 +356,18 @@ Output Pad::speaker() {
         ds4Log("audio: sceAudioOutInit -> 0x%08x", static_cast<unsigned>(sceAudioOutInit()));
         audioReady = true;
     }
-    const int port = sceAudioOutOpen(user, static_cast<OrbisAudioOutPort>(PadSpeakerPort), 0, Grain, 48000,
-                                     ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_MONO);
-    ds4Log("audio: open pad speaker (user %d) -> 0x%08x", user, static_cast<unsigned>(port));
-    if (port < 0) return Output::Failed;
+    // Open the port once and reuse it: opening and closing it per tone ran the system out of
+    // ports after four tones (0x80260005, port full), because closed ports are not released.
+    if (speakerPort >= 0 && speakerUser != user) closeSpeaker();
+    if (speakerPort < 0) {
+        const int opened = sceAudioOutOpen(user, static_cast<OrbisAudioOutPort>(PadSpeakerPort), 0, Grain, 48000,
+                                           ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_MONO);
+        ds4Log("audio: open pad speaker (user %d) -> 0x%08x", user, static_cast<unsigned>(opened));
+        if (opened < 0) return Output::Failed;
+        speakerPort = opened;
+        speakerUser = user;
+    }
+    const int port = speakerPort;
     toneStop = false;
     toneThread = std::thread([this, port] {
         constexpr float TwoPi = 6.2831853f;
@@ -377,9 +394,7 @@ Output Pad::speaker() {
         }
         for (int i = 0; i < Grain; ++i) buffer[i] = 0;
         sceAudioOutOutput(port, buffer);
-        const int r = sceAudioOutClose(port);
-        ds4Log("audio: tone finished, output errors=%d (first 0x%08x) close -> 0x%08x", errors,
-               static_cast<unsigned>(firstError), static_cast<unsigned>(r));
+        ds4Log("audio: tone finished, output errors=%d (first 0x%08x)", errors, static_cast<unsigned>(firstError));
     });
     return Output::Accepted;
 }
