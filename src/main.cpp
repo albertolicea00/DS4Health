@@ -14,11 +14,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
+#include <unistd.h>
 #include <vector>
 
 #ifdef DS4_PS4
@@ -71,6 +74,56 @@ unsigned comboActions(const PadState& s) {
 
 // ---------- Diagnostics ----------
 
+// ---------- Hang tracing ----------
+// The main thread names the step it is about to run. A watchdog thread reports any step that
+// lasts too long, so a freeze shows which call it was stuck in, even when the log stops after.
+std::atomic<const char*> traceStage{"startup"};
+std::atomic<long long> traceStageSince{0};
+std::atomic<unsigned long long> traceFrame{0};
+std::atomic<int> traceBackground{0};
+std::atomic<int> traceOverlay{0};
+std::atomic<bool> watchdogStop{false};
+
+inline void stage(const char* name) {
+    traceStage.store(name, std::memory_order_relaxed);
+    traceStageSince.store(ds4LogMs(), std::memory_order_relaxed);
+}
+
+void watchdogLoop() {
+    long long reportedSince = -1;
+    long long nextReportAt = 0;
+    int reports = 0;
+    while (!watchdogStop.load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        const long long now = ds4LogMs();
+        const long long since = traceStageSince.load();
+        const long long age = now - since;
+        if (age < 750) continue;
+        if (since != reportedSince) {
+            reportedSince = since;
+            reports = 0;
+            nextReportAt = 0;
+        }
+        if (now >= nextReportAt && reports < 40) {
+            ds4Log("WATCHDOG: main thread in step '%s' for %lld ms (frame %llu, background=%d overlay=%d)",
+                   traceStage.load(), age, traceFrame.load(), traceBackground.load(), traceOverlay.load());
+            ++reports;
+            nextReportAt = now + 1000;
+        }
+    }
+}
+
+std::string hexBytes(const unsigned char* data, int count) {
+    static const char digits[] = "0123456789abcdef";
+    std::string out;
+    for (int i = 0; i < count; ++i) {
+        out += digits[data[i] >> 4];
+        out += digits[data[i] & 15];
+        if (i + 1 < count) out += ' ';
+    }
+    return out;
+}
+
 volatile std::sig_atomic_t quitSignal = 0;
 
 void onQuitSignal(int signal) {
@@ -92,11 +145,20 @@ void onFatalSignal(int signal) {
     std::raise(signal);
 }
 
+// Signals that should not occur: recorded by number so any other close mechanism is visible.
+void onOtherSignal(int signal) {
+    char message[40] = "signal: other signal NN";
+    message[21] = static_cast<char>('0' + (signal / 10) % 10);
+    message[22] = static_cast<char>('0' + signal % 10);
+    ds4LogRaw(message);
+}
+
 void onExit() { ds4LogRaw("atexit: process exiting"); }
 
 void installSignalHandlers() {
     for (int s : {SIGTERM, SIGINT, SIGHUP}) std::signal(s, onQuitSignal);
     for (int s : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) std::signal(s, onFatalSignal);
+    for (int s : {SIGQUIT, SIGUSR1, SIGUSR2, SIGTSTP, SIGCONT, SIGWINCH}) std::signal(s, onOtherSignal);
     std::signal(SIGPIPE, SIG_IGN);
     std::atexit(onExit);
     ds4Log("signal handlers installed");
@@ -160,6 +222,7 @@ struct SystemStatus {
     bool overlay = false;
     bool background = false;
     int result = 0;
+    unsigned char raw[16] = {};
 };
 
 SystemStatus readSystemStatus() {
@@ -171,6 +234,7 @@ SystemStatus readSystemStatus() {
         std::memcpy(&s.events, buffer, sizeof(int));
         s.overlay = buffer[4] != 0;
         s.background = buffer[5] != 0;
+        std::memcpy(s.raw, buffer, sizeof(s.raw));
     }
     return s;
 }
@@ -180,9 +244,10 @@ void pollSystemService(SystemStatus& last, Uint32 now, Uint32& nextAt) {
     nextAt = now + 200;
     const SystemStatus s = readSystemStatus();
     if (s.result != last.result || s.overlay != last.overlay || s.background != last.background ||
-        (s.events > 0) != (last.events > 0)) {
-        ds4Log("system status: result=0x%08x events=%d overlay=%d background=%d", static_cast<unsigned>(s.result),
-               s.events, s.overlay ? 1 : 0, s.background ? 1 : 0);
+        (s.events > 0) != (last.events > 0) || std::memcmp(s.raw, last.raw, sizeof(s.raw)) != 0) {
+        ds4Log("system status: result=0x%08x events=%d overlay=%d background=%d raw=[%s]",
+               static_cast<unsigned>(s.result), s.events, s.overlay ? 1 : 0, s.background ? 1 : 0,
+               hexBytes(s.raw, 16).c_str());
     }
     if (s.result == 0 && s.events > 0 && s.events < 64) {
         alignas(8) static unsigned char event[16384];
@@ -191,7 +256,8 @@ void pollSystemService(SystemStatus& last, Uint32 now, Uint32& nextAt) {
             const int received = ds4SystemServiceReceiveEvent(event);
             int type = 0;
             std::memcpy(&type, event, sizeof(int));
-            ds4Log("system event: receive=0x%08x type=0x%08x", static_cast<unsigned>(received), static_cast<unsigned>(type));
+            ds4Log("system event: receive=0x%08x type=0x%08x data=[%s]", static_cast<unsigned>(received),
+                   static_cast<unsigned>(type), hexBytes(event, 32).c_str());
             if (received != 0) break;
         }
     }
@@ -317,10 +383,18 @@ int run() {
 #endif
 #ifdef DS4_PS4
             bool quitLogged = false;
+            bool pausedInBackground = false;
+            Uint32 pausedBeatAt = 0;
 #endif
-            ds4Log("entering main loop");
+            std::thread watchdog;
+            ds4Log("entering main loop (pid %d)", static_cast<int>(getpid()));
+            watchdogStop = false;
+            stage("loop start");
+            watchdog = std::thread(watchdogLoop);
             while (running) {
                 ++frame;
+                traceFrame.store(frame);
+                stage("frame: poll events");
                 // The first frames log every step, to show where startup stops if it does.
                 const bool trace = frame <= 3;
                 if (trace) ds4Log("frame %llu: events", frame);
@@ -370,9 +444,37 @@ int run() {
                 const Uint64 frameStart = SDL_GetPerformanceCounter();
                 const Uint32 now = SDL_GetTicks();
 #ifdef DS4_PS4
+                stage("frame: system service poll");
                 pollSystemService(systemStatus, now, systemPollAt);
+                traceBackground.store(systemStatus.background ? 1 : 0);
+                traceOverlay.store(systemStatus.overlay ? 1 : 0);
+                // In the background the system may stop consuming video flips, and a present that
+                // never returns hangs "Close Application". Keep reading events and the system
+                // status, but submit no frames until the app is in front again.
+                if (systemStatus.background) {
+                    if (!pausedInBackground) {
+                        ds4Log("app in background at frame %llu; frames paused", frame);
+                        pausedInBackground = true;
+                    }
+                    if (SDL_TICKS_PASSED(now, pausedBeatAt)) {
+                        pausedBeatAt = now + 1000;
+                        ds4Log("paused heartbeat: frame %llu, status events=%d overlay=%d background=%d", frame,
+                               systemStatus.events, systemStatus.overlay ? 1 : 0, systemStatus.background ? 1 : 0);
+                    }
+                    stage("paused: sleep");
+                    SDL_Delay(50);
+                    continue;
+                }
+                if (pausedInBackground) {
+                    ds4Log("app in front again at frame %llu; frames resumed", frame);
+                    pausedInBackground = false;
+                    beatAt = SDL_GetTicks();
+                    beatFrames = 0;
+                    beatUpdate = beatDraw = beatPresent = beatWorst = 0;
+                }
 #endif
                 if (trace) ds4Log("frame %llu: pad read", frame);
+                stage("frame: pad.read");
                 const auto s = pad.read(now);
                 if (s.connected != loggedConnected || (s.connected && s.slot != loggedSlot)) {
                     ds4Log("controller %s%s%s", s.connected ? "connected" : "disconnected",
@@ -398,6 +500,7 @@ int run() {
                 previousActions = combos;
 
                 if (trace) ds4Log("frame %llu: update", frame);
+                stage("frame: update");
                 model.update(s);
                 test.update(s, now);
                 log.update(s, now);
@@ -434,6 +537,7 @@ int run() {
                            static_cast<int>(output.rumble));
                 }
 
+                stage("frame: checks and report");
                 const auto checks = buildChecks(test, s, output);
                 const auto summary = verdict(checks);
                 logChecks(checks, loggedChecks, summary, loggedVerdict);
@@ -445,18 +549,25 @@ int run() {
 
                 if (trace) ds4Log("frame %llu: draw", frame);
                 const Uint64 drawStart = SDL_GetPerformanceCounter();
+                stage("frame: draw");
                 drawFrame(ui, ViewState{s, test, log, system, output, checks, summary, model, icon, tab, now, saved});
                 if (trace) ds4Log("frame %llu: present", frame);
                 const Uint64 presentStart = SDL_GetPerformanceCounter();
+                stage("frame: SDL_RenderPresent");
                 SDL_RenderPresent(renderer);
 #ifdef DS4_PS4
+                stage("frame: SDL_UpdateWindowSurface");
+                // While the system overlay is up, bracket the flip so a hang shows where it stopped.
+                if (systemStatus.overlay) ds4Log("frame %llu: flip begin (overlay)", frame);
                 // OpenOrbis presents the window surface on the next video flip.
                 if (SDL_UpdateWindowSurface(window) < 0) {
                     ds4Log("SDL_UpdateWindowSurface failed: %s", SDL_GetError());
                     result = 1;
                     break;
                 }
+                if (systemStatus.overlay) ds4Log("frame %llu: flip end (overlay)", frame);
 #endif
+                stage("frame: end");
                 const Uint64 frameEnd = SDL_GetPerformanceCounter();
                 if (trace) ds4Log("frame %llu: done", frame);
                 const double update = (drawStart - frameStart) * tick;
@@ -492,6 +603,9 @@ int run() {
                 }
 #endif
             }
+            stage("shutdown");
+            watchdogStop = true;
+            if (watchdog.joinable()) watchdog.join();
             ds4Log("main loop ended after %llu frames; releasing resources", frame);
             if (icon) SDL_DestroyTexture(icon);
             ds4Log("releasing system info, pad and 3D view");
