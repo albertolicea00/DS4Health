@@ -429,12 +429,14 @@ int run() {
                         clickedTab = tabAt(ui, tab, event.button.x, event.button.y);
                 }
 #ifdef DS4_PS4
-                // On PS4 the system is already ending the process. Tearing SDL down and returning
-                // from main is reported by other OpenOrbis apps to end in CE-34878-0, so the signal
-                // is only recorded and the system finishes the close.
+                // Returning from main after tearing SDL down is reported by other OpenOrbis apps to
+                // end in CE-34878-0, so a quit signal takes the same clean exit as Options + Circle:
+                // release everything, then leave through sceSystemServiceLoadExec("exit").
                 if (quitSignal && !quitLogged) {
-                    ds4Log("quit signal %d received; leaving the close to the system", static_cast<int>(quitSignal));
+                    ds4Log("quit signal %d received; leaving through the clean exit", static_cast<int>(quitSignal));
                     quitLogged = true;
+                    exitRequested = true;
+                    running = false;
                 }
 #else
                 if (quitSignal) {
