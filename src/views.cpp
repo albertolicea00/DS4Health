@@ -220,7 +220,7 @@ const Hint& exitHint() {
 }
 const std::vector<Hint>& bottomHints() {
     static const std::vector<Hint> hints{{{L1Key, PlusKey, R1Key}, "Lightbar, rumble & sound"},
-                                         {{{Key::Chip, "L3"}, PlusKey, {Key::Chip, "R3"}}, "Recenter 3D"}};
+                                         {{{Key::Chip, "L3"}, PlusKey, {Key::Chip, "R3"}}, "Switch & Recenter 3D"}};
     return hints;
 }
 #else
@@ -234,7 +234,7 @@ const Hint& exitHint() {
 }
 const std::vector<Hint>& bottomHints() {
     static const std::vector<Hint> hints{{{{Key::Chip, "Space"}}, "Lightbar, rumble & sound"},
-                                         {{{Key::Chip, "C"}}, "Recenter 3D"}};
+                                         {{{Key::Chip, "C"}}, "Switch & Recenter 3D"}};
     return hints;
 }
 #endif
@@ -789,6 +789,7 @@ void about(Screen& ui, const ViewState& v) {
     y += metric(ui, cx, y, cw, "DS4Health", "MIT License", theme::White);
     y += subhead(ui, cx, y, "Assets", theme::Amber, 16, 4);
     y += metric(ui, cx, y, cw, "DualShock 4 3D model", "larf · CC BY 4.0", theme::White);
+    y += metric(ui, cx, y, cw, "Model changes", "Recolored, grips rounded", theme::Muted);
     y += metric(ui, cx, y, cw, "Share Tech Mono", "SIL OFL 1.1", theme::White);
     y += subhead(ui, cx, y, "Built with", theme::Blue, 16, 4);
     y += metric(ui, cx, y, cw, "OpenOrbis PS4 Toolchain", "GPL-3.0", theme::White);

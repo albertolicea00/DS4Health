@@ -201,6 +201,52 @@ void computeNormals(Mesh& mesh) {
     }
 }
 
+// Rounds the tips of the grips. The original model has a few corners there that show up as points
+// in the outline. Every vertex of both shells near a tip is pulled toward the average of the
+// shell vertices around it (any mesh, any connectivity, so the seam between the two shells moves
+// together), with a step back (Taubin) so the tip does not shrink. The effect fades out away
+// from the tips.
+void roundGrips(std::vector<Mesh*> shells, int iterations, float radius) {
+    std::vector<Vec3*> points;
+    for (Mesh* mesh : shells)
+        for (Vec3& v : mesh->vertices) points.push_back(&v);
+    // Strength 1 at the tips (z beyond 0.5 and |x| beyond 0.6), 0 well before them.
+    auto weight = [](const Vec3& v) {
+        const float along = std::clamp((v.z - 0.30f) / 0.25f, 0.0f, 1.0f);
+        const float out = std::clamp((std::abs(v.x) - 0.45f) / 0.2f, 0.0f, 1.0f);
+        return along * out;
+    };
+    std::vector<float> w(points.size());
+    std::vector<std::size_t> active;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        w[i] = weight(*points[i]);
+        if (w[i] > 0) active.push_back(i);
+    }
+    const float r2 = radius * radius;
+    auto pass = [&](float factor) {
+        std::vector<Vec3> next(active.size());
+        for (std::size_t a = 0; a < active.size(); ++a) {
+            const Vec3 p = *points[active[a]];
+            Vec3 sum{};
+            float total = 0;
+            for (const Vec3* q : points) {
+                const Vec3 d = *q - p;
+                const float d2 = dot(d, d);
+                if (d2 > r2) continue;
+                const float k = 1.0f - d2 / r2;
+                sum = sum + *q * k;
+                total += k;
+            }
+            next[a] = total > 0 ? p + (sum * (1.0f / total) - p) * (factor * w[active[a]]) : p;
+        }
+        for (std::size_t a = 0; a < active.size(); ++a) *points[active[a]] = next[a];
+    };
+    for (int i = 0; i < iterations; ++i) {
+        pass(0.6f);
+        pass(-0.63f);
+    }
+}
+
 // Splits every triangle in four and pushes the new edge midpoints onto the surface that the
 // smooth normals describe (Phong tessellation): each endpoint's tangent plane pulls the midpoint
 // toward it. Curved parts such as the grips get rounder outlines, while edges whose normals
@@ -990,10 +1036,6 @@ bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory, SDL_
             ds4Log("3D controller mesh missing or invalid: %s", file);
             continue;
         }
-        // Rounder silhouettes on the big curved parts (the model is low-poly there).
-        if (mesh.name == "top_shell.obj" || mesh.name == "bottom_shell.obj") {
-            subdivide(mesh, 0.85f);
-        }
         computeNormals(mesh);
         if (symbolFor(mesh.name) != Symbol::None) {
             float minX = mesh.vertices[0].x, maxX = minX, minZ = mesh.vertices[0].z, maxZ = minZ;
@@ -1008,6 +1050,18 @@ bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory, SDL_
             mesh.capRadius = std::max(1e-4f, std::max(maxX - minX, maxZ - minZ) * 0.5f);
         }
         impl->meshes.push_back(std::move(mesh));
+    }
+    // Rounder grips on the two big curved parts (the model is low-poly there): round the tips, then
+    // split the triangles so the outline follows the curve.
+    {
+        std::vector<Mesh*> shells;
+        for (Mesh& mesh : impl->meshes)
+            if (mesh.name == "top_shell.obj" || mesh.name == "bottom_shell.obj") shells.push_back(&mesh);
+        if (!shells.empty()) roundGrips(shells, 10, 0.12f);
+        for (Mesh* mesh : shells) {
+            subdivide(*mesh, 0.85f);
+            computeNormals(*mesh);
+        }
     }
     if (impl->meshes.empty()) {
         ds4Log("no 3D controller meshes loaded from %s", assetDirectory);

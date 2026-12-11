@@ -4,3 +4,4 @@ License: Creative Commons Attribution 4.0 International (CC BY 4.0)
 License text: https://creativecommons.org/licenses/by/4.0/
 
 Adapted for DS4Health: model parts are rendered in the live controller view and recolored to match the dashboard.
+Changes: the tips of the grips are rounded and the two shells are subdivided at load time to smooth their outline (the files in this folder are unchanged); a dark or white color scheme is applied; the lightbar is moved slightly outward so it is visible from above.

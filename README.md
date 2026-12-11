@@ -15,7 +15,7 @@ The 1080p interface has four tabs:
 | --- | --- |
 | **Options + L1 / R1** | Previous or next tab. |
 | **L1 + R1** | Hold to cycle the lightbar color, vibrate and play Minuet in G on the controller speaker. Vibration and music continue while both buttons are held and stop when either is released (a quick tap still gives one pulse and the first note); they also stop on their own after 30 seconds. |
-| **L3 + R3** | Recenter the 3D controller. |
+| **L3 + R3** | Recenter the 3D controller and switch its look (dark or white). |
 | **Options + Triangle** | Hidden shortcut (not shown on screen): select the next signed-in user's controller. The PS4 ties each controller to a user and asks which user a newly connected controller belongs to, so the app normally sees a single controller and this does nothing. It only matters when two signed-in users each have a controller connected. |
 | **Options + Cross** | Restart the test. |
 | **Options + Circle** | Close the app. Pressing the PS button also closes it after a second in the background, because the system would otherwise hang the console while ending it. |
@@ -24,7 +24,7 @@ Options works as a modifier, so pressing buttons on their own only counts toward
 
 Console details are read where the system allows it and show N/A otherwise. The model row reports PS4 Pro only when the app runs in Pro mode. GoldHEN is detected by its `/data/GoldHEN` folder, and blocked updates by the common `/update/PS4UPDATE.PUP` folder method; DNS-based blocking cannot be detected.
 
-The live controller view uses a DualShock 4 model by larf under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Attribution and source details are included in `assets/dualshock4/ATTRIBUTION.txt` and the installed package.
+The live controller view uses a DualShock 4 model by larf under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The model is modified in the app (recolored, grips rounded, lightbar moved out); see the attribution file. Attribution and source details are included in `assets/dualshock4/ATTRIBUTION.txt` and the installed package.
 
 ## Test console
 
