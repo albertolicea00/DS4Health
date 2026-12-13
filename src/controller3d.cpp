@@ -238,7 +238,7 @@ struct Texture {
 
 // The model's textures are very dark (the Blender render brightens them with its exposure), so
 // they are lifted with a curve that keeps the bright symbols from clipping.
-constexpr float TextureLift = 0.62f;
+constexpr float TextureLift = 0.95f;
 constexpr int MipLevels = 4;
 
 bool loadTexture(const std::string& path, Texture& texture, bool lightMask) {
@@ -407,10 +407,10 @@ Finish finishFor(const std::string& name) {
     // Highlights are computed per vertex and interpolated, so a sharp one (high exponent) shows the
     // triangles of the mesh. Low exponents give wide, smooth highlights instead.
     if (name == "touchpad.obj") return {0.10f, 8};
-    if (name == "top_shell.obj" || name == "bottom_shell.obj" || name == "extra.obj") return {0.26f, 8};
+    if (name == "top_shell.obj" || name == "bottom_shell.obj" || name == "extra.obj") return {0.45f, 16};
     if (name == "details.obj") return {0.10f, 8};
     if (name.rfind("dpad_", 0) == 0) return {0.22f, 8};
-    return {0.40f, 16};  // Buttons, sticks, triggers, bumpers.
+    return {0.55f, 32};  // Buttons, sticks, triggers, bumpers.
 }
 
 // Flat color for parts without a texture: the touch points, and any part whose texture failed to load.
