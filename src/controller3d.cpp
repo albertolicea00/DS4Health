@@ -224,16 +224,22 @@ struct Light {
     float diffuse, r, g, b, u, v;
 };
 
-// A color texture of the model. Texels are ARGB; the alpha channel is not opacity but how much the
-// texel shines with the lightbar color (the lightbar window painted on the back shell).
-struct Texture {
+// A color texture of the model with its mip levels (each half the size of the one before). Texels
+// are ARGB; the alpha channel is not opacity but how much the texel shines with the lightbar color
+// (the lightbar window painted on the back shell).
+struct TextureLevel {
     int w = 0, h = 0;  // Powers of two, so coordinates wrap with a mask.
     std::vector<Uint32> texels;
+};
+struct Texture {
+    std::vector<TextureLevel> levels;
+    bool ready() const { return !levels.empty(); }
 };
 
 // The model's textures are very dark (the Blender render brightens them with its exposure), so
 // they are lifted with a curve that keeps the bright symbols from clipping.
 constexpr float TextureLift = 0.62f;
+constexpr int MipLevels = 4;
 
 bool loadTexture(const std::string& path, Texture& texture, bool lightMask) {
     SDL_Surface* raw = SDL_LoadBMP(path.c_str());
@@ -242,48 +248,54 @@ bool loadTexture(const std::string& path, Texture& texture, bool lightMask) {
     SDL_FreeSurface(raw);
     if (!image) return false;
     const int w = image->w, h = image->h;
-    if (w <= 0 || h <= 0 || (w & (w - 1)) != 0 || (h & (h - 1)) != 0) {
+    if (w < (1 << MipLevels) || h < (1 << MipLevels) || (w & (w - 1)) != 0 || (h & (h - 1)) != 0) {
         SDL_FreeSurface(image);
         return false;
     }
     Uint8 lift[256];
     for (int i = 0; i < 256; ++i) lift[i] = static_cast<Uint8>(std::lround(255.0f * std::pow(i / 255.0f, TextureLift)));
-    texture.w = w;
-    texture.h = h;
-    texture.texels.resize(static_cast<std::size_t>(w) * h);
+    TextureLevel base;
+    base.w = w;
+    base.h = h;
+    base.texels.resize(static_cast<std::size_t>(w) * h);
     for (int y = 0; y < h; ++y) {
         const Uint32* row = reinterpret_cast<const Uint32*>(static_cast<const Uint8*>(image->pixels) + static_cast<std::size_t>(y) * image->pitch);
         for (int x = 0; x < w; ++x) {
             const int r = (row[x] >> 16) & 0xFF, g = (row[x] >> 8) & 0xFF, b = row[x] & 0xFF;
             // The lightbar window is the only strongly blue area of the housing texture.
             const float mask = lightMask ? std::clamp((b - std::max(r, g) - 20) / 30.0f, 0.0f, 1.0f) : 0.0f;
-            texture.texels[static_cast<std::size_t>(y) * w + x] =
+            base.texels[static_cast<std::size_t>(y) * w + x] =
                 (static_cast<Uint32>(mask * 255.0f) << 24) | (static_cast<Uint32>(lift[r]) << 16) |
                 (static_cast<Uint32>(lift[g]) << 8) | lift[b];
         }
     }
     SDL_FreeSurface(image);
+    texture.levels.clear();
+    texture.levels.push_back(std::move(base));
+    for (int level = 1; level < MipLevels; ++level) {
+        const TextureLevel& from = texture.levels.back();
+        TextureLevel to;
+        to.w = from.w / 2;
+        to.h = from.h / 2;
+        to.texels.resize(static_cast<std::size_t>(to.w) * to.h);
+        for (int y = 0; y < to.h; ++y) {
+            for (int x = 0; x < to.w; ++x) {
+                const Uint32 c[4] = {from.texels[static_cast<std::size_t>(2 * y) * from.w + 2 * x],
+                                     from.texels[static_cast<std::size_t>(2 * y) * from.w + 2 * x + 1],
+                                     from.texels[static_cast<std::size_t>(2 * y + 1) * from.w + 2 * x],
+                                     from.texels[static_cast<std::size_t>(2 * y + 1) * from.w + 2 * x + 1]};
+                Uint32 out = 0;
+                for (int shift : {0, 8, 16, 24}) out |= (((c[0] >> shift & 0xFF) + (c[1] >> shift & 0xFF) + (c[2] >> shift & 0xFF) + (c[3] >> shift & 0xFF) + 2) >> 2) << shift;
+                to.texels[static_cast<std::size_t>(y) * to.w + x] = out;
+            }
+        }
+        texture.levels.push_back(std::move(to));
+    }
     return true;
 }
 
-// Bilinear sample at (u, v): red, green, blue (0 to 255) and light mask (0 to 255).
-void sampleTexture(const Texture& t, float u, float v, float out[4]) {
-    const float x = u * t.w - 0.5f, y = v * t.h - 0.5f;
-    const float fx0 = std::floor(x), fy0 = std::floor(y);
-    const float fx = x - fx0, fy = y - fy0;
-    const int x0 = static_cast<int>(fx0) & (t.w - 1), y0 = static_cast<int>(fy0) & (t.h - 1);
-    const int x1 = (x0 + 1) & (t.w - 1), y1 = (y0 + 1) & (t.h - 1);
-    const Uint32 c00 = t.texels[static_cast<std::size_t>(y0) * t.w + x0], c10 = t.texels[static_cast<std::size_t>(y0) * t.w + x1];
-    const Uint32 c01 = t.texels[static_cast<std::size_t>(y1) * t.w + x0], c11 = t.texels[static_cast<std::size_t>(y1) * t.w + x1];
-    static constexpr int shifts[4] = {16, 8, 0, 24};
-    for (int k = 0; k < 4; ++k) {
-        const int s = shifts[k];
-        const float top = ((c00 >> s) & 0xFF) * (1.0f - fx) + ((c10 >> s) & 0xFF) * fx;
-        const float bottom = ((c01 >> s) & 0xFF) * (1.0f - fx) + ((c11 >> s) & 0xFF) * fx;
-        out[k] = top * (1.0f - fy) + bottom * fy;
-    }
-}
-
+// Fills a triangle sampling the texture bilinearly. The mip level is chosen once per triangle so a
+// texel is about one pixel, which keeps fine print from shimmering and the work per pixel low.
 void drawTexturedTriangle(std::vector<Uint32>& pixels, std::vector<float>& depth, ScreenPoint a, ScreenPoint b,
                           ScreenPoint c, Light la, Light lb, Light lc, const Texture& texture,
                           const float emission[3], float boost) {
@@ -293,28 +305,83 @@ void drawTexturedTriangle(std::vector<Uint32>& pixels, std::vector<float>& depth
     const int maxX = std::min(ImageWidth - 1, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))));
     const int minY = std::max(0, static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))));
     const int maxY = std::min(ImageHeight - 1, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
+    if (minX > maxX || minY > maxY) return;
+
+    const TextureLevel& top = texture.levels[0];
+    const float du1 = (lb.u - la.u) * top.w, dv1 = (lb.v - la.v) * top.h;
+    const float du2 = (lc.u - la.u) * top.w, dv2 = (lc.v - la.v) * top.h;
+    const float texelArea = std::abs(du1 * dv2 - dv1 * du2);
+    int mip = 0;
+    if (texelArea > 0.0f) {
+        const float lod = 0.5f * std::log2(texelArea / std::abs(area));
+        mip = std::clamp(static_cast<int>(lod + 0.5f), 0, static_cast<int>(texture.levels.size()) - 1);
+    }
+    const TextureLevel& level = texture.levels[mip];
+    const int maskX = level.w - 1, maskY = level.h - 1;
+    const Uint32* texels = level.texels.data();
+    const float ua = la.u * level.w - 0.5f, ub = lb.u * level.w - 0.5f, uc = lc.u * level.w - 0.5f;
+    const float va = la.v * level.h - 0.5f, vb = lb.v * level.h - 0.5f, vc = lc.v * level.h - 0.5f;
+
     const float inverse = 1.0f / area;
+    const float stepA = (b.y - c.y) * inverse;
+    const float stepB = (c.y - a.y) * inverse;
+    auto stepOf = [&](float x, float y, float z) { return stepA * (x - z) + stepB * (y - z); };
+    const float stepZ = stepOf(a.depth, b.depth, c.depth);
+    const float stepD = stepOf(la.diffuse, lb.diffuse, lc.diffuse);
+    const float stepR = stepOf(la.r, lb.r, lc.r), stepG = stepOf(la.g, lb.g, lc.g), stepBl = stepOf(la.b, lb.b, lc.b);
+    const float stepU = stepOf(ua, ub, uc), stepV = stepOf(va, vb, vc);
+    constexpr float Wrap = 8192.0f;  // A multiple of every texture size, so negative coordinates wrap.
     for (int y = minY; y <= maxY; ++y) {
-        for (int x = minX; x <= maxX; ++x) {
-            const float px = x + 0.5f, py = y + 0.5f;
-            const float wa = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) * inverse;
-            const float wb = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) * inverse;
-            const float wc = 1.0f - wa - wb;
-            if (wa < 0 || wb < 0 || wc < 0) continue;
-            const float z = wa * a.depth + wb * b.depth + wc * c.depth;
-            const auto index = static_cast<std::size_t>(y) * ImageWidth + x;
+        const float py = y + 0.5f;
+        const float baseA = (b.x * (c.y - py) - (b.y - py) * c.x) * inverse;
+        const float baseB = (c.x * (a.y - py) - (c.y - py) * a.x) * inverse;
+        float lo = minX + 0.5f, hi = maxX + 0.5f;
+        auto clip = [&](float base, float step) {
+            if (std::abs(step) < 1e-12f) {
+                if (base < 0) hi = lo - 1;
+                return;
+            }
+            const float root = -base / step;
+            if (step > 0) lo = std::max(lo, root);
+            else hi = std::min(hi, root);
+        };
+        clip(baseA, stepA);
+        clip(baseB, stepB);
+        clip(1.0f - baseA - baseB, -stepA - stepB);
+        if (hi < lo) continue;
+        const int x0 = std::max(minX, static_cast<int>(std::floor(lo - 0.5f)) - 1);
+        const int x1 = std::min(maxX, static_cast<int>(std::ceil(hi - 0.5f)) + 1);
+        const float px = x0 + 0.5f;
+        float wa = baseA + stepA * px;
+        float wb = baseB + stepB * px;
+        auto at = [&](float va_, float vb_, float vc_) { return vc_ + wa * (va_ - vc_) + wb * (vb_ - vc_); };
+        float z = at(a.depth, b.depth, c.depth);
+        float diffuse = at(la.diffuse, lb.diffuse, lc.diffuse);
+        float addR = at(la.r, lb.r, lc.r), addG = at(la.g, lb.g, lc.g), addB = at(la.b, lb.b, lc.b);
+        float u = at(ua, ub, uc), v = at(va, vb, vc);
+        auto index = static_cast<std::size_t>(y) * ImageWidth + x0;
+        for (int x = x0; x <= x1; ++x, wa += stepA, wb += stepB, z += stepZ, diffuse += stepD, addR += stepR,
+                                  addG += stepG, addB += stepBl, u += stepU, v += stepV, ++index) {
+            if (wa < 0 || wb < 0 || 1.0f - wa - wb < 0) continue;
             if (z <= depth[index]) continue;
             depth[index] = z;
-            auto mix = [&](float va, float vb, float vc) { return wa * va + wb * vb + wc * vc; };
-            float texel[4];
-            sampleTexture(texture, mix(la.u, lb.u, lc.u), mix(la.v, lb.v, lc.v), texel);
-            const float diffuse = mix(la.diffuse, lb.diffuse, lc.diffuse);
-            const float add[3] = {mix(la.r, lb.r, lc.r), mix(la.g, lb.g, lc.g), mix(la.b, lb.b, lc.b)};
-            const float shine = texel[3] * (1.0f / 255.0f);
+            const float fu = u + Wrap, fv = v + Wrap;
+            const int iu = static_cast<int>(fu), iv = static_cast<int>(fv);
+            const float tx = fu - iu, ty = fv - iv;
+            const int xa = iu & maskX, xb = (iu + 1) & maskX, ya = iv & maskY, yb = (iv + 1) & maskY;
+            const Uint32 t00 = texels[static_cast<std::size_t>(ya) * level.w + xa], t10 = texels[static_cast<std::size_t>(ya) * level.w + xb];
+            const Uint32 t01 = texels[static_cast<std::size_t>(yb) * level.w + xa], t11 = texels[static_cast<std::size_t>(yb) * level.w + xb];
+            const float w00 = (1.0f - tx) * (1.0f - ty), w10 = tx * (1.0f - ty), w01 = (1.0f - tx) * ty, w11 = tx * ty;
+            auto blend = [&](int shift) {
+                return ((t00 >> shift) & 0xFF) * w00 + ((t10 >> shift) & 0xFF) * w10 +
+                       ((t01 >> shift) & 0xFF) * w01 + ((t11 >> shift) & 0xFF) * w11;
+            };
+            const float shine = blend(24) * (1.0f / 255.0f);
+            const float lit[3] = {blend(16) * diffuse + addR + boost, blend(8) * diffuse + addG + boost,
+                                  blend(0) * diffuse + addB + boost};
             Uint32 out = 0xFF000000u;
             for (int k = 0; k < 3; ++k) {
-                const float lit = texel[k] * diffuse + add[k] + boost;
-                const auto value = static_cast<Uint32>(std::clamp(lit + (emission[k] - lit) * shine, 0.0f, 255.0f));
+                const auto value = static_cast<Uint32>(std::clamp(lit[k] + (emission[k] - lit[k]) * shine, 0.0f, 255.0f));
                 out |= value << (16 - 8 * k);
             }
             pixels[index] = out;
@@ -856,7 +923,7 @@ struct Controller3D::Impl {
                 const Light l = light(p, modelNormal);
                 return Shade{color[0] * l.diffuse + l.r, color[1] * l.diffuse + l.g, color[2] * l.diffuse + l.b};
             };
-            if (mesh.texture >= 0 && textures[mesh.texture].w > 0) {
+            if (mesh.texture >= 0 && textures[mesh.texture].ready()) {
                 const float emission[3] = {barLit ? bar.r * 1.0f : 18.0f, barLit ? bar.g * 1.0f : 20.0f,
                                            barLit ? bar.b * 1.0f : 26.0f};
                 const float boost = pressed ? 26.0f : 0.0f;  // Pressing a button lights it up a little.
