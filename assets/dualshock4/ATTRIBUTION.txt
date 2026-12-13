@@ -3,5 +3,5 @@ Source: https://sketchfab.com/3d-models/ps4-controller-from-3d-controller-overla
 License: Creative Commons Attribution 4.0 International (CC BY 4.0)
 License text: https://creativecommons.org/licenses/by/4.0/
 
-Adapted for DS4Health: model parts are rendered in the live controller view and recolored to match the dashboard.
-Changes: the tips of the grips are rounded and the two shells are subdivided at load time to smooth their outline (the files in this folder are unchanged); a dark or white color scheme is applied; the lightbar is moved slightly outward so it is visible from above.
+Adapted for DS4Health from larf's geometry. The adapted model is also released under CC BY 4.0.
+Changes: smoother subdivided surfaces for the shells, new separators between the shoulder buttons, ports and animation pivots (done in Blender); then, for the app, each part exported as its own OBJ file, scaled to the app's units and reduced to about 24,000 triangles in total, with textures dropped (the app draws each part in a flat color); the dark or white color scheme is applied at run time; the lightbar is moved slightly outward so it is visible from above.

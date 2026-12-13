@@ -9,7 +9,6 @@
 #include <fstream>
 #include <cstdlib>
 #include <cstring>
-#include <ctime>
 #include <map>
 #include <sstream>
 #include <string>
@@ -201,101 +200,6 @@ void computeNormals(Mesh& mesh) {
     }
 }
 
-// Rounds the tips of the grips. The original model has a few corners there that show up as points
-// in the outline. Every vertex of both shells near a tip is pulled toward the average of the
-// shell vertices around it (any mesh, any connectivity, so the seam between the two shells moves
-// together), with a step back (Taubin) so the tip does not shrink. The effect fades out away
-// from the tips.
-void roundGrips(std::vector<Mesh*> shells, int iterations, float radius) {
-    std::vector<Vec3*> points;
-    for (Mesh* mesh : shells)
-        for (Vec3& v : mesh->vertices) points.push_back(&v);
-    // Strength 1 at the tips (z beyond 0.5 and |x| beyond 0.6), 0 well before them.
-    auto weight = [](const Vec3& v) {
-        const float along = std::clamp((v.z - 0.30f) / 0.25f, 0.0f, 1.0f);
-        const float out = std::clamp((std::abs(v.x) - 0.45f) / 0.2f, 0.0f, 1.0f);
-        return along * out;
-    };
-    std::vector<float> w(points.size());
-    std::vector<std::size_t> active;
-    for (std::size_t i = 0; i < points.size(); ++i) {
-        w[i] = weight(*points[i]);
-        if (w[i] > 0) active.push_back(i);
-    }
-    const float r2 = radius * radius;
-    auto pass = [&](float factor) {
-        std::vector<Vec3> next(active.size());
-        for (std::size_t a = 0; a < active.size(); ++a) {
-            const Vec3 p = *points[active[a]];
-            Vec3 sum{};
-            float total = 0;
-            for (const Vec3* q : points) {
-                const Vec3 d = *q - p;
-                const float d2 = dot(d, d);
-                if (d2 > r2) continue;
-                const float k = 1.0f - d2 / r2;
-                sum = sum + *q * k;
-                total += k;
-            }
-            next[a] = total > 0 ? p + (sum * (1.0f / total) - p) * (factor * w[active[a]]) : p;
-        }
-        for (std::size_t a = 0; a < active.size(); ++a) *points[active[a]] = next[a];
-    };
-    for (int i = 0; i < iterations; ++i) {
-        pass(0.6f);
-        pass(-0.63f);
-    }
-}
-
-// Splits every triangle in four and pushes the new edge midpoints onto the surface that the
-// smooth normals describe (Phong tessellation): each endpoint's tangent plane pulls the midpoint
-// toward it. Curved parts such as the grips get rounder outlines, while edges whose normals
-// disagree strongly (real creases) are left straight. Normals are recomputed afterwards.
-void subdivide(Mesh& mesh, float strength) {
-    computeNormals(mesh);
-    std::map<std::array<long long, 3>, int> weld;
-    std::vector<int> canonical(mesh.vertices.size());
-    for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
-        const Vec3 v = mesh.vertices[i];
-        const std::array<long long, 3> key{std::llround(v.x * 1e5), std::llround(v.y * 1e5), std::llround(v.z * 1e5)};
-        canonical[i] = weld.emplace(key, static_cast<int>(i)).first->second;
-    }
-    std::vector<Vec3> vertexNormal(mesh.vertices.size());
-    for (std::size_t t = 0; t < mesh.triangles.size(); ++t)
-        for (int k = 0; k < 3; ++k) vertexNormal[canonical[mesh.triangles[t][k]]] = mesh.normals[t][k];
-
-    std::map<std::pair<int, int>, int> midpoints;
-    auto midpoint = [&](int a, int b) {
-        const int ca = canonical[a], cb = canonical[b];
-        const auto key = std::make_pair(std::min(ca, cb), std::max(ca, cb));
-        const auto found = midpoints.find(key);
-        if (found != midpoints.end()) return found->second;
-        const Vec3 pa = mesh.vertices[ca], pb = mesh.vertices[cb];
-        const Vec3 na = vertexNormal[ca], nb = vertexNormal[cb];
-        const Vec3 m = (pa + pb) * 0.5f;
-        Vec3 position = m;
-        if (std::abs(dot(na, nb)) > 0.7f) {
-            const Vec3 qa = m - na * dot(m - pa, na);
-            const Vec3 qb = m - nb * dot(m - pb, nb);
-            position = m + ((qa + qb) * 0.5f - m) * strength;
-        }
-        mesh.vertices.push_back(position);
-        const int index = static_cast<int>(mesh.vertices.size()) - 1;
-        midpoints.emplace(key, index);
-        return index;
-    };
-    std::vector<std::array<int, 3>> refined;
-    refined.reserve(mesh.triangles.size() * 4);
-    for (const auto& tri : mesh.triangles) {
-        const int ab = midpoint(tri[0], tri[1]), bc = midpoint(tri[1], tri[2]), ca = midpoint(tri[2], tri[0]);
-        refined.push_back({tri[0], ab, ca});
-        refined.push_back({ab, tri[1], bc});
-        refined.push_back({ca, bc, tri[2]});
-        refined.push_back({ab, bc, ca});
-    }
-    mesh.triangles = std::move(refined);
-}
-
 enum class Symbol { None, Cross, Circle, Square, Triangle };
 
 Symbol symbolFor(const std::string& name) {
@@ -394,9 +298,9 @@ Finish finishFor(const std::string& name) {
     // triangles of the mesh. Low exponents give wide, smooth highlights instead.
     if (name == "touchpad.obj") return {0.10f, 8};
     if (name == "top_shell.obj" || name == "bottom_shell.obj" || name == "extra.obj") return {0.26f, 8};
-    if (name == "left_cap.obj" || name == "right_cap.obj") return {0.08f, 4};
+    if (name == "details.obj") return {0.10f, 8};
     if (name.rfind("dpad_", 0) == 0) return {0.22f, 8};
-    return {0.40f, 16};  // Buttons, rings, triggers, bumpers.
+    return {0.40f, 16};  // Buttons, sticks, triggers, bumpers.
 }
 
 std::array<Uint8, 3> baseColor(const std::string& name, bool whiteShell) {
@@ -418,7 +322,8 @@ std::array<Uint8, 3> baseColor(const std::string& name, bool whiteShell) {
         name == "dpad_left.obj" || name == "dpad_right.obj") return {34, 40, 50};
     if (name == "touchpad.obj") return {40, 48, 60};
     if (name == "guide_button.obj") return {14, 16, 22};  // The PS button is black.
-    if (name == "left_ring.obj" || name == "right_ring.obj") return {105, 129, 151};
+    if (name == "left_stick.obj" || name == "right_stick.obj") return {62, 74, 90};
+    if (name == "details.obj") return {18, 22, 29};  // Ports and shoulder separators.
     if (name == "touch_point1.obj") return {85, 233, 185};
     if (name == "touch_point2.obj") return {95, 190, 255};
     return {81, 96, 115};
@@ -438,8 +343,8 @@ bool buttonPressed(const PadState& pad, const std::string& name) {
     if (name == "start_button.obj") return held(pad, Options);
     if (name == "back_button.obj") return held(pad, Share);
     if (name == "guide_button.obj") return held(pad, PS);
-    if (name == "left_stick.obj" || name == "left_cap.obj" || name == "left_ring.obj") return held(pad, L3);
-    if (name == "right_stick.obj" || name == "right_cap.obj" || name == "right_ring.obj") return held(pad, R3);
+    if (name == "left_stick.obj") return held(pad, L3);
+    if (name == "right_stick.obj") return held(pad, R3);
     if (name == "touchpad.obj") return held(pad, TouchClick);
     return false;
 }
@@ -453,8 +358,8 @@ struct PartPose {
 
 PartPose poseFor(const Mesh& mesh, const PadState& pad) {
     PartPose pose;
-    const bool leftStick = mesh.name == "left_stick.obj" || mesh.name == "left_cap.obj" || mesh.name == "left_ring.obj";
-    const bool rightStick = mesh.name == "right_stick.obj" || mesh.name == "right_cap.obj" || mesh.name == "right_ring.obj";
+    const bool leftStick = mesh.name == "left_stick.obj";
+    const bool rightStick = mesh.name == "right_stick.obj";
     if (leftStick || rightStick) {
         const int i = leftStick ? 0 : 1;
         const float nx = std::clamp((pad.sticks[i].x - 128) / 127.0f, -1.0f, 1.0f);
@@ -985,13 +890,8 @@ Controller3D::~Controller3D() = default;
 bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory, SDL_Color background) {
     impl->background = background;
     impl->assetDirectory = assetDirectory;
-    // Dark or white, at random: mix the high-resolution timer with the clock and keep one bit.
-    Uint64 seed = SDL_GetPerformanceCounter() ^ (static_cast<Uint64>(SDL_GetTicks()) << 17) ^
-                  (static_cast<Uint64>(std::time(nullptr)) * 0x9E3779B97F4A7C15ull);
-    seed ^= seed >> 33;
-    seed *= 0xFF51AFD7ED558CCDull;
-    seed ^= seed >> 29;
-    impl->whiteShell = (seed & 1) != 0;
+    // Dark, like the model. The white look is kept for desktop previews (DS4_SHELL=white).
+    impl->whiteShell = false;
 #ifndef DS4_PS4
     if (const char* look = std::getenv("DS4_SHELL")) impl->whiteShell = std::strcmp(look, "white") == 0;  // preview only
 #endif
@@ -1006,11 +906,10 @@ bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory, SDL_
     SDL_SetTextureBlendMode(impl->texture, background.a == 255 ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
     constexpr const char* files[] = {
         "top_shell.obj", "bottom_shell.obj", "extra.obj", "left_trigger.obj", "right_trigger.obj",
-        "left_stick.obj", "right_stick.obj", "left_ring.obj", "right_ring.obj", "a_button.obj",
-        "b_button.obj", "x_button.obj", "y_button.obj", "back_button.obj", "guide_button.obj",
-        "start_button.obj", "left_cap.obj", "right_cap.obj", "left_bumper.obj", "right_bumper.obj",
-        "dpad_up.obj", "dpad_down.obj", "dpad_left.obj", "dpad_right.obj", "touchpad.obj",
-        "touch_point1.obj", "touch_point2.obj"
+        "left_stick.obj", "right_stick.obj", "a_button.obj", "b_button.obj", "x_button.obj",
+        "y_button.obj", "back_button.obj", "guide_button.obj", "start_button.obj", "left_bumper.obj",
+        "right_bumper.obj", "dpad_up.obj", "dpad_down.obj", "dpad_left.obj", "dpad_right.obj",
+        "touchpad.obj", "details.obj", "touch_point1.obj", "touch_point2.obj"
     };
     std::ifstream info(impl->assetDirectory + "/info.txt");
     std::vector<Mesh> metadata;
@@ -1054,18 +953,6 @@ bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory, SDL_
             mesh.capRadius = std::max(1e-4f, std::max(maxX - minX, maxZ - minZ) * 0.5f);
         }
         impl->meshes.push_back(std::move(mesh));
-    }
-    // Rounder grips on the two big curved parts (the model is low-poly there): round the tips, then
-    // split the triangles so the outline follows the curve.
-    {
-        std::vector<Mesh*> shells;
-        for (Mesh& mesh : impl->meshes)
-            if (mesh.name == "top_shell.obj" || mesh.name == "bottom_shell.obj") shells.push_back(&mesh);
-        if (!shells.empty()) roundGrips(shells, 30, 0.13f);
-        for (Mesh* mesh : shells) {
-            subdivide(*mesh, 0.5f);
-            computeNormals(*mesh);
-        }
     }
     if (impl->meshes.empty()) {
         ds4Log("no 3D controller meshes loaded from %s", assetDirectory);
