@@ -9,7 +9,7 @@ DS4Health is a single-process C++17 application. Both builds share one SDL2 dash
 | [`src/main.cpp`](src/main.cpp) | SDL2 and SDL2_ttf lifecycle, frame loop, controller and keyboard shortcuts, tab state, and report saving. |
 | [`src/pad.h`](src/pad.h) | Controller interface and shared types for buttons, axes, sensors, metadata, and output results. |
 | [`src/pad.cpp`](src/pad.cpp) | Controller discovery, selection, input sampling, report-rate counting, and hardware outputs for each platform. |
-| [`src/controller3d.cpp`](src/controller3d.cpp) | Loads the attributed OBJ parts, tracks orientation (with recentering), and rasterizes the animated controller into an SDL texture. |
+| [`src/controller3d.cpp`](src/controller3d.cpp) | Loads the attributed OBJ parts and their BMP textures, tracks orientation (with recentering), and rasterizes the animated controller into an SDL texture. |
 | [`src/health.cpp`](src/health.cpp) | Device test measurements (drift, circularity, reach, trigger range, touch coverage, buttons, motion), the checks list, and the verdict. |
 | [`src/inputlog.cpp`](src/inputlog.cpp) | Turns controller state changes into the Live tab's terminal lines. |
 | [`src/sysinfo.cpp`](src/sysinfo.cpp) | Controller and console information rows (system software, GoldHEN, update block, network, storage, video, users). |

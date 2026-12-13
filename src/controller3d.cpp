@@ -114,8 +114,10 @@ struct Mesh {
     std::vector<std::array<int, 3>> triangles;
     // Smoothed normal at each triangle corner, in model space (see computeNormals).
     std::vector<std::array<Vec3, 3>> normals;
-    // Face buttons: centre and radius of the cap across x and z, for drawing its symbol.
-    float capX = 0, capZ = 0, capRadius = 1;
+    // Texture coordinates at each triangle corner (v down, like image rows) and the texture the
+    // part is painted with (index into Impl::textures, -1 for a flat color).
+    std::vector<std::array<std::array<float, 2>, 3>> uvs;
+    int texture = -1;
     Vec3 position{};
     float stickMax = 0.436332f;
     float triggerMax = 0.575959f;
@@ -133,6 +135,7 @@ Uint32 pack(SDL_PixelFormat* format, Uint8 r, Uint8 g, Uint8 b, Uint8 alpha = 25
 bool loadObj(const std::string& path, Mesh& mesh) {
     std::ifstream file(path);
     if (!file) return false;
+    std::vector<std::array<float, 2>> texcoords;
     std::string line;
     while (std::getline(file, line)) {
         std::istringstream row(line);
@@ -141,17 +144,32 @@ bool loadObj(const std::string& path, Mesh& mesh) {
         if (kind == "v") {
             Vec3 v;
             if (row >> v.x >> v.y >> v.z) mesh.vertices.push_back(v);
+        } else if (kind == "vt") {
+            float u, v;
+            if (row >> u >> v) texcoords.push_back({u, 1.0f - v});  // OBJ has v up; image rows go down.
         } else if (kind == "f") {
-            std::vector<int> face;
+            std::vector<std::pair<int, int>> face;  // Position and texture coordinate index.
             std::string item;
             while (row >> item) {
                 const auto slash = item.find('/');
                 const auto index = item.substr(0, slash);
                 if (index.empty()) continue;
-                try { face.push_back(std::stoi(index) - 1); } catch (...) { face.clear(); break; }
+                int texture = -1;
+                if (slash != std::string::npos) {
+                    const auto second = item.substr(slash + 1, item.find('/', slash + 1) - slash - 1);
+                    if (!second.empty()) {
+                        try { texture = std::stoi(second) - 1; } catch (...) { texture = -1; }
+                    }
+                }
+                try { face.emplace_back(std::stoi(index) - 1, texture); } catch (...) { face.clear(); break; }
             }
-            for (std::size_t i = 1; i + 1 < face.size(); ++i)
-                mesh.triangles.push_back({face[0], face[i], face[i + 1]});
+            auto coordinate = [&](int index) {
+                return index >= 0 && index < static_cast<int>(texcoords.size()) ? texcoords[index] : std::array<float, 2>{0, 0};
+            };
+            for (std::size_t i = 1; i + 1 < face.size(); ++i) {
+                mesh.triangles.push_back({face[0].first, face[i].first, face[i + 1].first});
+                mesh.uvs.push_back({coordinate(face[0].second), coordinate(face[i].second), coordinate(face[i + 1].second)});
+            }
         }
     }
     mesh.loaded = !mesh.vertices.empty() && !mesh.triangles.empty();
@@ -200,60 +218,75 @@ void computeNormals(Mesh& mesh) {
     }
 }
 
-enum class Symbol { None, Cross, Circle, Square, Triangle };
-
-Symbol symbolFor(const std::string& name) {
-    if (name == "a_button.obj") return Symbol::Cross;
-    if (name == "b_button.obj") return Symbol::Circle;
-    if (name == "x_button.obj") return Symbol::Square;
-    if (name == "y_button.obj") return Symbol::Triangle;
-    return Symbol::None;
-}
-
-std::array<float, 3> symbolColor(Symbol symbol) {
-    switch (symbol) {
-        case Symbol::Cross: return {120, 178, 255};
-        case Symbol::Circle: return {255, 96, 116};
-        case Symbol::Square: return {244, 136, 214};
-        case Symbol::Triangle: return {70, 226, 176};
-        default: return {0, 0, 0};
-    }
-}
-
-// Coverage (0 to 1) of a symbol's stroke at cap coordinates (u, v), which run from -1 to 1
-// across the cap with +v toward the top of the controller (the model's -z). `pixel` is one screen pixel in
-// those units, so stroke edges are anti-aliased.
-float symbolCoverage(Symbol symbol, float u, float v, float pixel) {
-    auto stroke = [&](float distance, float half) {
-        return std::clamp((half - std::abs(distance)) / pixel + 0.5f, 0.0f, 1.0f);
-    };
-    auto inside = [&](float distance) { return std::clamp(-distance / pixel + 0.5f, 0.0f, 1.0f); };
-    switch (symbol) {
-        case Symbol::Circle: return stroke(std::sqrt(u * u + v * v) - 0.40f, 0.085f);
-        case Symbol::Square: return stroke(std::max(std::abs(u), std::abs(v)) - 0.34f, 0.08f);
-        case Symbol::Cross: {
-            const float diagonal = std::min(std::abs(u - v), std::abs(u + v)) * 0.70710678f;
-            return stroke(diagonal, 0.085f) * inside(std::max(std::abs(u), std::abs(v)) - 0.40f);
-        }
-        case Symbol::Triangle: {
-            // Equilateral triangle pointing up; inradius 0.23, nudged down to look centred.
-            const float y = v + 0.05f;
-            const float edge = std::max({-y, 0.8660254f * u + 0.5f * y, -0.8660254f * u + 0.5f * y});
-            return stroke(edge - 0.23f, 0.08f);
-        }
-        default: return 0;
-    }
-}
-
 // Lighting at a vertex split into a diffuse factor and an additive part (highlight and rim),
-// so a face button can apply them to a per-pixel color (cap or symbol).
+// so a textured part can apply them to a per-pixel albedo. u and v are the texture coordinates.
 struct Light {
     float diffuse, r, g, b, u, v;
 };
 
-void drawSymbolTriangle(std::vector<Uint32>& pixels, std::vector<float>& depth, ScreenPoint a, ScreenPoint b,
-                        ScreenPoint c, Light la, Light lb, Light lc, std::array<float, 3> cap, Symbol symbol,
-                        std::array<float, 3> ink, float pixel) {
+// A color texture of the model. Texels are ARGB; the alpha channel is not opacity but how much the
+// texel shines with the lightbar color (the lightbar window painted on the back shell).
+struct Texture {
+    int w = 0, h = 0;  // Powers of two, so coordinates wrap with a mask.
+    std::vector<Uint32> texels;
+};
+
+// The model's textures are very dark (the Blender render brightens them with its exposure), so
+// they are lifted with a curve that keeps the bright symbols from clipping.
+constexpr float TextureLift = 0.62f;
+
+bool loadTexture(const std::string& path, Texture& texture, bool lightMask) {
+    SDL_Surface* raw = SDL_LoadBMP(path.c_str());
+    if (!raw) return false;
+    SDL_Surface* image = SDL_ConvertSurfaceFormat(raw, SDL_PIXELFORMAT_ARGB8888, 0);
+    SDL_FreeSurface(raw);
+    if (!image) return false;
+    const int w = image->w, h = image->h;
+    if (w <= 0 || h <= 0 || (w & (w - 1)) != 0 || (h & (h - 1)) != 0) {
+        SDL_FreeSurface(image);
+        return false;
+    }
+    Uint8 lift[256];
+    for (int i = 0; i < 256; ++i) lift[i] = static_cast<Uint8>(std::lround(255.0f * std::pow(i / 255.0f, TextureLift)));
+    texture.w = w;
+    texture.h = h;
+    texture.texels.resize(static_cast<std::size_t>(w) * h);
+    for (int y = 0; y < h; ++y) {
+        const Uint32* row = reinterpret_cast<const Uint32*>(static_cast<const Uint8*>(image->pixels) + static_cast<std::size_t>(y) * image->pitch);
+        for (int x = 0; x < w; ++x) {
+            const int r = (row[x] >> 16) & 0xFF, g = (row[x] >> 8) & 0xFF, b = row[x] & 0xFF;
+            // The lightbar window is the only strongly blue area of the housing texture.
+            const float mask = lightMask ? std::clamp((b - std::max(r, g) - 20) / 30.0f, 0.0f, 1.0f) : 0.0f;
+            texture.texels[static_cast<std::size_t>(y) * w + x] =
+                (static_cast<Uint32>(mask * 255.0f) << 24) | (static_cast<Uint32>(lift[r]) << 16) |
+                (static_cast<Uint32>(lift[g]) << 8) | lift[b];
+        }
+    }
+    SDL_FreeSurface(image);
+    return true;
+}
+
+// Bilinear sample at (u, v): red, green, blue (0 to 255) and light mask (0 to 255).
+void sampleTexture(const Texture& t, float u, float v, float out[4]) {
+    const float x = u * t.w - 0.5f, y = v * t.h - 0.5f;
+    const float fx0 = std::floor(x), fy0 = std::floor(y);
+    const float fx = x - fx0, fy = y - fy0;
+    const int x0 = static_cast<int>(fx0) & (t.w - 1), y0 = static_cast<int>(fy0) & (t.h - 1);
+    const int x1 = (x0 + 1) & (t.w - 1), y1 = (y0 + 1) & (t.h - 1);
+    const Uint32 c00 = t.texels[static_cast<std::size_t>(y0) * t.w + x0], c10 = t.texels[static_cast<std::size_t>(y0) * t.w + x1];
+    const Uint32 c01 = t.texels[static_cast<std::size_t>(y1) * t.w + x0], c11 = t.texels[static_cast<std::size_t>(y1) * t.w + x1];
+    static constexpr int shifts[4] = {16, 8, 0, 24};
+    for (int k = 0; k < 4; ++k) {
+        const int s = shifts[k];
+        const float top = ((c00 >> s) & 0xFF) * (1.0f - fx) + ((c10 >> s) & 0xFF) * fx;
+        const float bottom = ((c01 >> s) & 0xFF) * (1.0f - fx) + ((c11 >> s) & 0xFF) * fx;
+        out[k] = top * (1.0f - fy) + bottom * fy;
+    }
+}
+
+void drawTexturedTriangle(std::vector<Uint32>& pixels, std::vector<float>& depth, ScreenPoint a, ScreenPoint b,
+                          ScreenPoint c, Light la, Light lb, Light lc, const Texture& texture,
+                          const float emission[3], float boost) {
     const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
     if (std::abs(area) < 0.01f) return;
     const int minX = std::max(0, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))));
@@ -273,18 +306,28 @@ void drawSymbolTriangle(std::vector<Uint32>& pixels, std::vector<float>& depth, 
             if (z <= depth[index]) continue;
             depth[index] = z;
             auto mix = [&](float va, float vb, float vc) { return wa * va + wb * vb + wc * vc; };
-            const float coverage = symbolCoverage(symbol, mix(la.u, lb.u, lc.u), mix(la.v, lb.v, lc.v), pixel);
+            float texel[4];
+            sampleTexture(texture, mix(la.u, lb.u, lc.u), mix(la.v, lb.v, lc.v), texel);
             const float diffuse = mix(la.diffuse, lb.diffuse, lc.diffuse);
             const float add[3] = {mix(la.r, lb.r, lc.r), mix(la.g, lb.g, lc.g), mix(la.b, lb.b, lc.b)};
+            const float shine = texel[3] * (1.0f / 255.0f);
             Uint32 out = 0xFF000000u;
             for (int k = 0; k < 3; ++k) {
-                const float albedo = cap[k] + (ink[k] - cap[k]) * coverage;
-                const auto value = static_cast<Uint32>(std::clamp(albedo * diffuse + add[k], 0.0f, 255.0f));
+                const float lit = texel[k] * diffuse + add[k] + boost;
+                const auto value = static_cast<Uint32>(std::clamp(lit + (emission[k] - lit) * shine, 0.0f, 255.0f));
                 out |= value << (16 - 8 * k);
             }
             pixels[index] = out;
         }
     }
+}
+
+// Which texture paints a part: 0 the housing (shells, touchpad), 1 the controls, -1 none (the
+// lightbar emits its own light and the touch points are drawn by the app).
+int textureFor(const std::string& name) {
+    if (name == "top_shell.obj" || name == "bottom_shell.obj" || name == "touchpad.obj") return 0;
+    if (name == "extra.obj" || name == "extra_top.obj" || name.rfind("touch_point", 0) == 0) return -1;
+    return 1;
 }
 
 // Surface finish per part: how glossy it looks.
@@ -303,30 +346,11 @@ Finish finishFor(const std::string& name) {
     return {0.40f, 16};  // Buttons, sticks, triggers, bumpers.
 }
 
-std::array<Uint8, 3> baseColor(const std::string& name, bool whiteShell) {
-    // Two looks, picked at random when the app starts: a dark front shell over a lighter back shell
-    // (only the tips of the grips show the back from above), or an all-white controller.
-    if (whiteShell) {
-        if (name == "top_shell.obj") return {226, 229, 234};
-        if (name == "bottom_shell.obj") return {196, 200, 208};
-        if (name == "touchpad.obj") return {170, 176, 186};
-        if (name == "dpad_up.obj" || name == "dpad_down.obj" || name == "dpad_left.obj" || name == "dpad_right.obj")
-            return {150, 156, 166};
-    }
-    if (name == "top_shell.obj") return {22, 29, 39};
-    if (name == "bottom_shell.obj") return {44, 54, 68};
-    // Face button caps are dark like the real controller; their symbols carry the color.
-    if (name == "x_button.obj" || name == "a_button.obj" || name == "b_button.obj" || name == "y_button.obj")
-        return {34, 39, 47};
-    if (name == "dpad_up.obj" || name == "dpad_down.obj" ||
-        name == "dpad_left.obj" || name == "dpad_right.obj") return {34, 40, 50};
-    if (name == "touchpad.obj") return {40, 48, 60};
-    if (name == "guide_button.obj") return {14, 16, 22};  // The PS button is black.
-    if (name == "left_stick.obj" || name == "right_stick.obj") return {62, 74, 90};
-    if (name == "details.obj") return {18, 22, 29};  // Ports and shoulder separators.
+// Flat color for parts without a texture: the touch points, and any part whose texture failed to load.
+std::array<Uint8, 3> baseColor(const std::string& name) {
     if (name == "touch_point1.obj") return {85, 233, 185};
     if (name == "touch_point2.obj") return {95, 190, 255};
-    return {81, 96, 115};
+    return {40, 44, 52};
 }
 
 bool buttonPressed(const PadState& pad, const std::string& name) {
@@ -396,9 +420,9 @@ PartPose poseFor(const Mesh& mesh, const PadState& pad) {
     }
     // The touchpad sits almost flush with the shell, so sinking it would make it vanish; it only lights up.
     if (buttonPressed(pad, mesh.name) && mesh.name != "touchpad.obj") pose.offset.y -= 0.012f;
-    // The lightbar sits under the shell's lip and would never be seen from above; bring it out to the
-    // top edge, where the real one shines.
-    if (mesh.name == "extra.obj") pose.offset = pose.offset + Vec3{0.0f, 0.17f, -0.045f};
+    // The lightbar sits in its window on the back of the shell and is not seen from above. A second
+    // copy (extra_top) is brought out to the top edge, so the light also shows from the front.
+    if (mesh.name == "extra_top.obj") pose.offset = pose.offset + Vec3{0.0f, 0.17f, -0.045f};
     pose.offset = pose.offset + mesh.position;
     return pose;
 }
@@ -519,7 +543,7 @@ struct Controller3D::Impl {
     bool ready = false;
     bool hasLastInput = false;
     bool customLight = false;
-    bool whiteShell = false;  // Chosen once, in load().
+    Texture textures[2];  // Housing and controls.
     std::array<bool, 12> pitchSeen{};
     std::array<bool, 24> yawSeen{};
     std::array<bool, 24> rollSeen{};
@@ -785,7 +809,7 @@ struct Controller3D::Impl {
             const bool touch1 = mesh.name == "touch_point1.obj" && pad.fingers[0].active;
             const bool touch2 = mesh.name == "touch_point2.obj" && pad.fingers[1].active;
             if ((mesh.name == "touch_point1.obj" && !touch1) || (mesh.name == "touch_point2.obj" && !touch2)) continue;
-            const auto base = baseColor(mesh.name, whiteShell);
+            const auto base = baseColor(mesh.name);
             const bool pressed = pad.connected && buttonPressed(pad, mesh.name);
             auto color = base;
             if (pressed) {
@@ -825,37 +849,28 @@ struct Controller3D::Impl {
                 const float glow = 255.0f * finish.specular * highlight;
                 return Light{diffuse, glow + 70.0f * rim, glow + 95.0f * rim, glow + 125.0f * rim, 0, 0};
             };
-            const bool isBar = mesh.name == "extra.obj";
+            const bool isBar = mesh.name == "extra.obj" || mesh.name == "extra_top.obj";
             auto shade = [&](Vec3 p, Vec3 modelNormal) {
                 // The lightbar emits its own light instead of being lit by the scene.
                 if (isBar) return Shade{barLit ? bar.r * 1.0f : 18.0f, barLit ? bar.g * 1.0f : 20.0f, barLit ? bar.b * 1.0f : 26.0f};
                 const Light l = light(p, modelNormal);
                 return Shade{color[0] * l.diffuse + l.r, color[1] * l.diffuse + l.g, color[2] * l.diffuse + l.b};
             };
-            const Symbol symbol = symbolFor(mesh.name);
-            if (symbol != Symbol::None) {
-                // Pressing lights the symbol up and lifts the cap slightly.
-                std::array<float, 3> ink = symbolColor(symbol);
-                std::array<float, 3> cap{static_cast<float>(base[0]), static_cast<float>(base[1]),
-                                         static_cast<float>(base[2])};
-                if (pressed) {
-                    for (auto& c : ink) c = std::min(255.0f, c * 1.25f + 40.0f);
-                    for (auto& c : cap) c += 22.0f;
-                }
-                // Size of one screen pixel in cap units, from the cap's projected radius.
-                const float pixel = (cameraDistance - dot(rotate(orientation, mesh.position), cameraDirection)) /
-                                    (mesh.capRadius * focal);
+            if (mesh.texture >= 0 && textures[mesh.texture].w > 0) {
+                const float emission[3] = {barLit ? bar.r * 1.0f : 18.0f, barLit ? bar.g * 1.0f : 20.0f,
+                                           barLit ? bar.b * 1.0f : 26.0f};
+                const float boost = pressed ? 26.0f : 0.0f;  // Pressing a button lights it up a little.
                 for (std::size_t t = 0; t < mesh.triangles.size(); ++t) {
                     const auto& triangle = mesh.triangles[t];
                     Light corner[3];
                     for (int k = 0; k < 3; ++k) {
-                        const Vec3 local = mesh.vertices[triangle[k]];
                         corner[k] = light(world[triangle[k]], mesh.normals[t][k]);
-                        corner[k].u = (local.x - mesh.capX) / mesh.capRadius;
-                        corner[k].v = (mesh.capZ - local.z) / mesh.capRadius;  // Model +z points down.
+                        corner[k].u = mesh.uvs[t][k][0];
+                        corner[k].v = mesh.uvs[t][k][1];
                     }
-                    drawSymbolTriangle(pixels, depth, projected[triangle[0]], projected[triangle[1]],
-                                       projected[triangle[2]], corner[0], corner[1], corner[2], cap, symbol, ink, pixel);
+                    drawTexturedTriangle(pixels, depth, projected[triangle[0]], projected[triangle[1]],
+                                         projected[triangle[2]], corner[0], corner[1], corner[2],
+                                         textures[mesh.texture], emission, boost);
                 }
                 continue;
             }
@@ -890,12 +905,10 @@ Controller3D::~Controller3D() = default;
 bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory, SDL_Color background) {
     impl->background = background;
     impl->assetDirectory = assetDirectory;
-    // Dark, like the model. The white look is kept for desktop previews (DS4_SHELL=white).
-    impl->whiteShell = false;
-#ifndef DS4_PS4
-    if (const char* look = std::getenv("DS4_SHELL")) impl->whiteShell = std::strcmp(look, "white") == 0;  // preview only
-#endif
-    ds4Log("3D controller look: %s shell", impl->whiteShell ? "white" : "dark");
+    if (!loadTexture(impl->assetDirectory + "/housing.bmp", impl->textures[0], true))
+        ds4Log("3D controller housing texture missing or invalid; using flat colors");
+    if (!loadTexture(impl->assetDirectory + "/controls.bmp", impl->textures[1], false))
+        ds4Log("3D controller controls texture missing or invalid; using flat colors");
     impl->format = SDL_AllocFormat(SDL_PIXELFORMAT_ARGB8888);
     impl->texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
                                       OutputWidth, OutputHeight);
@@ -940,17 +953,11 @@ bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory, SDL_
             continue;
         }
         computeNormals(mesh);
-        if (symbolFor(mesh.name) != Symbol::None) {
-            float minX = mesh.vertices[0].x, maxX = minX, minZ = mesh.vertices[0].z, maxZ = minZ;
-            for (const auto& v : mesh.vertices) {
-                minX = std::min(minX, v.x);
-                maxX = std::max(maxX, v.x);
-                minZ = std::min(minZ, v.z);
-                maxZ = std::max(maxZ, v.z);
-            }
-            mesh.capX = (minX + maxX) * 0.5f;
-            mesh.capZ = (minZ + maxZ) * 0.5f;
-            mesh.capRadius = std::max(1e-4f, std::max(maxX - minX, maxZ - minZ) * 0.5f);
+        mesh.texture = textureFor(mesh.name);
+        if (mesh.name == "extra.obj") {
+            Mesh top = mesh;  // Second lightbar, moved to the top edge at draw time.
+            top.name = "extra_top.obj";
+            impl->meshes.push_back(std::move(top));
         }
         impl->meshes.push_back(std::move(mesh));
     }
