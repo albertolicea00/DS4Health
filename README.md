@@ -38,7 +38,7 @@ Options works as a modifier, so pressing buttons on their own only counts toward
 
 Console details are read where the system allows it and show N/A otherwise. The model row reports PS4 Pro only when the app runs in Pro mode. GoldHEN is detected by its `/data/GoldHEN` folder, and blocked updates by the common `/update/PS4UPDATE.PUP` folder method; DNS-based blocking cannot be detected.
 
-The live controller view uses a DualShock 4 model by larf under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The model is adapted for the app (smoother surfaces, split into parts, reduced triangle count, textures converted to 2048 px BMP, lightbar also shown from the top); see the attribution file. Attribution and source details are included in `assets/dualshock4/ATTRIBUTION.txt` and the installed package.
+The live controller view uses a DualShock 4 model by albertolicea00 under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), [made from larf's model](https://sketchfab.com/3d-models/ps4-controller-from-3d-controller-overlay-d8569dc4e3af46a4b137f2926423f195) (also CC BY 4.0). The model is prepared for the app (split into parts, about 70,000 triangles, textures converted to 2048 px BMP, lightbar also shown from the top); see the attribution file. Attribution and source details are included in `assets/dualshock4/ATTRIBUTION.txt` and the installed package.
 
 ## Test console
 

@@ -807,8 +807,9 @@ void about(Screen& ui, const ViewState& v) {
     y += subhead(ui, cx, y, "App", theme::Mint, 16, 4);
     y += metric(ui, cx, y, cw, "DS4Health", "MIT License", theme::White);
     y += subhead(ui, cx, y, "Assets", theme::Amber, 16, 4);
-    y += metric(ui, cx, y, cw, "DualShock 4 3D model", "larf · CC BY 4.0", theme::White);
-    y += metric(ui, cx, y, cw, "Model changes", "Recolored, grips rounded", theme::Muted);
+    y += metric(ui, cx, y, cw, "3D model", "albertolicea00 · CC BY 4.0", theme::White);
+    y += metric(ui, cx, y, cw, "Made from", "larf's model · CC BY 4.0", theme::White);
+    y += metric(ui, cx, y, cw, "Model changes", "Textured, split into parts", theme::Muted);
     y += metric(ui, cx, y, cw, "Share Tech Mono", "SIL OFL 1.1", theme::White);
     y += subhead(ui, cx, y, "Built with", theme::Blue, 16, 4);
     y += metric(ui, cx, y, cw, "OpenOrbis PS4 Toolchain", "GPL-3.0", theme::White);

@@ -1,7 +1,10 @@
-DualShock 4 controller model by larf
-Source: https://sketchfab.com/3d-models/ps4-controller-from-3d-controller-overlay-d8569dc4e3af46a4b137f2926423f195
+DualShock 4 controller model by albertolicea00 (the DS4Health maintainer)
+Source: https://sketchfab.com/3d-models/dualshock-4-wireless-controller-96d285ca2f974c2c8dab003852e2f4c7
 License: Creative Commons Attribution 4.0 International (CC BY 4.0)
 License text: https://creativecommons.org/licenses/by/4.0/
 
-Adapted for DS4Health from larf's geometry. The adapted model is also released under CC BY 4.0.
-Changes: smoother subdivided surfaces for the shells, new separators between the shoulder buttons, ports, animation pivots and new base color textures (done in Blender); then, for the app, each part exported as its own OBJ file with texture coordinates, scaled to the app's units and kept at about 70,000 triangles in total, and the base color textures (housing.bmp, controls.bmp) downscaled to 2048 x 2048 pixels in BMP format. Lighting and the lightbar color are applied by the app; the lightbar window painted on the back shell takes the color of the controller's light, and a second lightbar copy is shown at the top edge so the light is visible from the front.
+This model was made starting from the DualShock 4 model by larf, also under CC BY 4.0:
+https://sketchfab.com/3d-models/ps4-controller-from-3d-controller-overlay-d8569dc4e3af46a4b137f2926423f195
+DS4Health uses the model above, not larf's directly; larf's model was the base it was built from, and larf stays credited as the license requires.
+
+Changes from larf's model: smoother subdivided surfaces for the shells, new separators between the shoulder buttons, ports, animation pivots and new base color textures (done in Blender). For the app, each part was then exported as its own OBJ file with texture coordinates, scaled to the app's units and kept at about 70,000 triangles in total, and the base color textures (housing.bmp, controls.bmp) were downscaled to 2048 x 2048 pixels in BMP format. Lighting and the lightbar color are applied by the app; the lightbar window painted on the back shell takes the color of the controller's light, and a second lightbar copy is shown at the top edge so the light is visible from the front.
