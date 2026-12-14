@@ -359,25 +359,27 @@ Output Pad::speaker() {
     // OpenOrbis header): mono, signed 16-bit, 48 kHz, 256-sample grains.
     constexpr int PadSpeakerPort = 4;
     constexpr int Grain = 256;
-    static bool audioReady = false;
-    if (!audioReady) {
-        ds4Log("audio: sceAudioOutInit -> 0x%08x", static_cast<unsigned>(sceAudioOutInit()));
-        audioReady = true;
-    }
-    // Open the port once and reuse it: opening and closing it per tone ran the system out of
-    // ports after four tones (0x80260005, port full), because closed ports are not released.
+    // Closing a port for another user is quick; the first init and open are not (about 1.8 s on a
+    // console), so those run in the tone thread and the main loop keeps drawing.
     if (speakerPort >= 0 && speakerUser != user) closeSpeaker();
-    if (speakerPort < 0) {
-        const int opened = sceAudioOutOpen(user, static_cast<OrbisAudioOutPort>(PadSpeakerPort), 0, Grain, 48000,
-                                           ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_MONO);
-        ds4Log("audio: open pad speaker (user %d) -> 0x%08x", user, static_cast<unsigned>(opened));
-        if (opened < 0) return Output::Failed;
-        speakerPort = opened;
-        speakerUser = user;
-    }
-    const int port = speakerPort;
     toneStop = false;
-    toneThread = std::thread([this, port] {
+    toneThread = std::thread([this] {
+        static bool audioReady = false;  // Only touched here; each tone thread is joined before the next starts.
+        if (!audioReady) {
+            ds4Log("audio: sceAudioOutInit -> 0x%08x", static_cast<unsigned>(sceAudioOutInit()));
+            audioReady = true;
+        }
+        // Open the port once and reuse it: opening and closing it per tone ran the system out of
+        // ports after four tones (0x80260005, port full), because closed ports are not released.
+        if (speakerPort < 0) {
+            const int opened = sceAudioOutOpen(user, static_cast<OrbisAudioOutPort>(PadSpeakerPort), 0, Grain, 48000,
+                                               ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_MONO);
+            ds4Log("audio: open pad speaker (user %d) -> 0x%08x", user, static_cast<unsigned>(opened));
+            if (opened < 0) return;
+            speakerPort = opened;
+            speakerUser = user;
+        }
+        const int port = speakerPort;
         // Minuet in G (Petzold), public domain: MIDI note, length in units; 0 is a rest.
         struct Note { int midi, units; };
         static constexpr Note Minuet[] = {

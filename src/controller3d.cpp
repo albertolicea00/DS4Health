@@ -680,12 +680,15 @@ private:
 
 // The main thread works too, so one fewer worker than cores; at most five workers.
 int workerCount() {
+#ifdef DS4_PS4
+    // The console's libc reports a single core, although a game can use six of the eight.
+    return 5;
+#else
+    if (const char* forced = std::getenv("DS4_THREADS")) return std::clamp(std::atoi(forced) - 1, 0, 15);  // preview only
     const unsigned cores = std::thread::hardware_concurrency();
     const int workers = cores == 0 ? 3 : static_cast<int>(cores) - 1;
-#ifndef DS4_PS4
-    if (const char* forced = std::getenv("DS4_THREADS")) return std::clamp(std::atoi(forced) - 1, 0, 15);  // preview only
-#endif
     return std::clamp(workers, 0, 5);
+#endif
 }
 
 struct Controller3D::Impl {
