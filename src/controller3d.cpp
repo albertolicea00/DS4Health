@@ -4,14 +4,19 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <condition_variable>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <functional>
+#include <mutex>
 #include <cstdlib>
 #include <cstring>
 #include <map>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -298,13 +303,13 @@ bool loadTexture(const std::string& path, Texture& texture, bool lightMask) {
 // texel is about one pixel, which keeps fine print from shimmering and the work per pixel low.
 void drawTexturedTriangle(std::vector<Uint32>& pixels, std::vector<float>& depth, ScreenPoint a, ScreenPoint b,
                           ScreenPoint c, Light la, Light lb, Light lc, const Texture& texture,
-                          const float emission[3], float boost) {
+                          const float emission[3], float boost, int rowMin, int rowMax) {
     const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
     if (std::abs(area) < 0.01f) return;
     const int minX = std::max(0, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))));
     const int maxX = std::min(ImageWidth - 1, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))));
-    const int minY = std::max(0, static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))));
-    const int maxY = std::min(ImageHeight - 1, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
+    const int minY = std::max({0, rowMin, static_cast<int>(std::floor(std::min({a.y, b.y, c.y})))});
+    const int maxY = std::min({ImageHeight - 1, rowMax, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y})))});
     if (minX > maxX || minY > maxY) return;
 
     const TextureLevel& top = texture.levels[0];
@@ -531,13 +536,13 @@ struct Shade {
 };
 
 void drawTriangle(std::vector<Uint32>& pixels, std::vector<float>& depth, ScreenPoint a, ScreenPoint b,
-                  ScreenPoint c, Shade ca, Shade cb, Shade cc) {
+                  ScreenPoint c, Shade ca, Shade cb, Shade cc, int rowMin, int rowMax) {
     const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
     if (std::abs(area) < 0.01f) return;
     const int minX = std::max(0, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))));
     const int maxX = std::min(ImageWidth - 1, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))));
-    const int minY = std::max(0, static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))));
-    const int maxY = std::min(ImageHeight - 1, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
+    const int minY = std::max({0, rowMin, static_cast<int>(std::floor(std::min({a.y, b.y, c.y})))});
+    const int maxY = std::min({ImageHeight - 1, rowMax, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y})))});
     if (minX > maxX || minY > maxY) return;
     const float inverse = 1.0f / area;
     // Barycentric weights are linear in x along a row: w(px) = base + step * px. Depth and
@@ -592,14 +597,121 @@ void drawTriangle(std::vector<Uint32>& pixels, std::vector<float>& depth, Screen
 }
 }
 
+// A few worker threads that share out the rasterizing, smoothing and scaling of one frame. run()
+// hands the task numbers 0..count-1 to the workers and to the calling thread, and returns when all
+// are done. Without workers (or if threads cannot be created) everything runs on the caller.
+class WorkerPool {
+public:
+    explicit WorkerPool(int workers) {
+        for (int i = 0; i < workers; ++i) {
+            try {
+                threads.emplace_back([this] { loop(); });
+            } catch (...) {
+                break;
+            }
+        }
+    }
+    ~WorkerPool() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            stop = true;
+        }
+        wake.notify_all();
+        for (auto& thread : threads) thread.join();
+    }
+    WorkerPool(const WorkerPool&) = delete;
+    WorkerPool& operator=(const WorkerPool&) = delete;
+    int size() const { return static_cast<int>(threads.size()); }
+
+    void run(int count, const std::function<void(int)>& task) {
+        if (count <= 0) return;
+        if (threads.empty() || count == 1) {
+            for (int i = 0; i < count; ++i) task(i);
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            job = &task;
+            total = count;
+            next.store(0);
+            active = static_cast<int>(threads.size());
+            ++generation;
+        }
+        wake.notify_all();
+        drain();
+        std::unique_lock<std::mutex> lock(mutex);
+        finished.wait(lock, [this] { return active == 0; });
+        job = nullptr;
+    }
+
+private:
+    void drain() {
+        for (;;) {
+            const int i = next.fetch_add(1);
+            if (i >= total) break;
+            (*job)(i);
+        }
+    }
+    void loop() {
+        unsigned seen = 0;
+        for (;;) {
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                wake.wait(lock, [&] { return stop || generation != seen; });
+                if (stop) return;
+                seen = generation;
+            }
+            drain();
+            std::lock_guard<std::mutex> lock(mutex);
+            if (--active == 0) finished.notify_one();
+        }
+    }
+
+    std::vector<std::thread> threads;
+    std::mutex mutex;
+    std::condition_variable wake, finished;
+    const std::function<void(int)>* job = nullptr;
+    std::atomic<int> next{0};
+    int total = 0;
+    int active = 0;
+    unsigned generation = 0;
+    bool stop = false;
+};
+
+// The main thread works too, so one fewer worker than cores; at most five workers.
+int workerCount() {
+    const unsigned cores = std::thread::hardware_concurrency();
+    const int workers = cores == 0 ? 3 : static_cast<int>(cores) - 1;
+#ifndef DS4_PS4
+    if (const char* forced = std::getenv("DS4_THREADS")) return std::clamp(std::atoi(forced) - 1, 0, 15);  // preview only
+#endif
+    return std::clamp(workers, 0, 5);
+}
+
 struct Controller3D::Impl {
     SDL_Texture* texture = nullptr;
     SDL_PixelFormat* format = nullptr;
     std::vector<Mesh> meshes;
     std::vector<Uint32> pixels;
     std::vector<float> depth;
-    std::vector<Vec3> world;
-    std::vector<ScreenPoint> projected;
+    // One part of the current frame, ready to rasterize: projected vertices and lit corners.
+    struct Prepared {
+        const Mesh* mesh = nullptr;
+        bool textured = false;
+        int texture = -1;
+        float emission[3] = {0, 0, 0};
+        float boost = 0;
+        std::vector<Vec3> world;
+        std::vector<ScreenPoint> projected;
+        std::vector<std::array<int, 2>> triangleRows;  // First and last image row each triangle can touch.
+        std::vector<std::array<Light, 3>> lights;   // Textured parts.
+        std::vector<std::array<Shade, 3>> shades;   // Flat-colored parts and the lightbar.
+    };
+    std::vector<Prepared> prepared;
+    WorkerPool pool{workerCount()};
+    // Time spent in each phase since the last timingReport, in milliseconds.
+    double msPrepare = 0, msRaster = 0, msSmooth = 0, msScale = 0, msUpload = 0;
+    int renders = 0;
     std::vector<Uint32> smoothed;
     Box drawn{0, 0, ImageWidth, ImageHeight};  // Area written last frame (everything, until the first).
     std::vector<Uint32> scaled;
@@ -726,51 +838,67 @@ struct Controller3D::Impl {
         }
     }
 
+    // Runs fn(begin, end) over [first, last) split in chunks of at least `grain` items on the workers.
+    void forItems(int first, int last, int grain, const std::function<void(int, int)>& fn) {
+        const int count = last - first;
+        if (count <= 0) return;
+        const int chunks = std::max(1, std::min(count / std::max(1, grain), (pool.size() + 1) * 4));
+        pool.run(chunks, [&](int c) {
+            fn(first + static_cast<int>(static_cast<long long>(count) * c / chunks),
+               first + static_cast<int>(static_cast<long long>(count) * (c + 1) / chunks));
+        });
+    }
+
     // Cheap anti-aliasing: on silhouettes and part boundaries (a depth jump) and on material
     // boundaries (a brightness jump, e.g. a flush touchpad or button edge) the pixel is blended
-    // with its four neighbours, softening the stair steps.
+    // with its four neighbours, softening the stair steps. Rows are independent, so they are
+    // shared out between the workers.
     void smoothEdges(const Box& win) {
         smoothed.resize(pixels.size());
-        for (int y = win.y0; y < win.y1; ++y) {
-            const std::size_t row = static_cast<std::size_t>(y) * ImageWidth;
-            std::copy(pixels.begin() + row + win.x0, pixels.begin() + row + win.x1, smoothed.begin() + row + win.x0);
-        }
         constexpr float Jump = 0.02f;
         constexpr int Contrast = 14;  // Brightness difference (0-255) that counts as an edge.
         auto luma = [](Uint32 c) {
             return static_cast<int>((((c >> 16) & 0xFF) * 2 + ((c >> 8) & 0xFF) * 5 + (c & 0xFF)) >> 3);
         };
-        for (int y = std::max(1, win.y0); y < std::min(ImageHeight - 1, win.y1); ++y) {
-            for (int x = std::max(1, win.x0); x < std::min(ImageWidth - 1, win.x1); ++x) {
-                const std::size_t i = static_cast<std::size_t>(y) * ImageWidth + x;
-                const float d = depth[i];
-                const bool depthEdge = std::abs(d - depth[i - 1]) >= Jump || std::abs(d - depth[i + 1]) >= Jump ||
-                                       std::abs(d - depth[i - ImageWidth]) >= Jump ||
-                                       std::abs(d - depth[i + ImageWidth]) >= Jump;
-                if (!depthEdge) {
-                    const int l = luma(pixels[i]);
-                    if (std::abs(l - luma(pixels[i - 1])) < Contrast && std::abs(l - luma(pixels[i + 1])) < Contrast &&
-                        std::abs(l - luma(pixels[i - ImageWidth])) < Contrast &&
-                        std::abs(l - luma(pixels[i + ImageWidth])) < Contrast)
-                        continue;
+        forItems(win.y0, win.y1, 16, [&](int rowBegin, int rowEnd) {
+            for (int y = rowBegin; y < rowEnd; ++y) {
+                const std::size_t row = static_cast<std::size_t>(y) * ImageWidth;
+                std::copy(pixels.begin() + row + win.x0, pixels.begin() + row + win.x1, smoothed.begin() + row + win.x0);
+                if (y < 1 || y >= ImageHeight - 1) continue;
+                for (int x = std::max(1, win.x0); x < std::min(ImageWidth - 1, win.x1); ++x) {
+                    const std::size_t i = row + x;
+                    const float d = depth[i];
+                    const bool depthEdge = std::abs(d - depth[i - 1]) >= Jump || std::abs(d - depth[i + 1]) >= Jump ||
+                                           std::abs(d - depth[i - ImageWidth]) >= Jump ||
+                                           std::abs(d - depth[i + ImageWidth]) >= Jump;
+                    if (!depthEdge) {
+                        const int l = luma(pixels[i]);
+                        if (std::abs(l - luma(pixels[i - 1])) < Contrast && std::abs(l - luma(pixels[i + 1])) < Contrast &&
+                            std::abs(l - luma(pixels[i - ImageWidth])) < Contrast &&
+                            std::abs(l - luma(pixels[i + ImageWidth])) < Contrast)
+                            continue;
+                    }
+                    const Uint32 around[9] = {pixels[i], pixels[i - 1], pixels[i + 1], pixels[i - ImageWidth],
+                                              pixels[i + ImageWidth], pixels[i - ImageWidth - 1], pixels[i - ImageWidth + 1],
+                                              pixels[i + ImageWidth - 1], pixels[i + ImageWidth + 1]};
+                    static constexpr Uint32 weights[9] = {4, 2, 2, 2, 2, 1, 1, 1, 1};
+                    Uint32 r = 0, g = 0, b = 0;
+                    for (int k = 0; k < 9; ++k) {
+                        r += ((around[k] >> 16) & 0xFF) * weights[k];
+                        g += ((around[k] >> 8) & 0xFF) * weights[k];
+                        b += (around[k] & 0xFF) * weights[k];
+                    }
+                    smoothed[i] = 0xFF000000u | ((r / 16) << 16) | ((g / 16) << 8) | (b / 16);
                 }
-                const Uint32 around[9] = {pixels[i], pixels[i - 1], pixels[i + 1], pixels[i - ImageWidth],
-                                          pixels[i + ImageWidth], pixels[i - ImageWidth - 1], pixels[i - ImageWidth + 1],
-                                          pixels[i + ImageWidth - 1], pixels[i + ImageWidth + 1]};
-                static constexpr Uint32 weights[9] = {4, 2, 2, 2, 2, 1, 1, 1, 1};
-                Uint32 r = 0, g = 0, b = 0;
-                for (int k = 0; k < 9; ++k) {
-                    r += ((around[k] >> 16) & 0xFF) * weights[k];
-                    g += ((around[k] >> 8) & 0xFF) * weights[k];
-                    b += (around[k] & 0xFF) * weights[k];
-                }
-                smoothed[i] = 0xFF000000u | ((r / 16) << 16) | ((g / 16) << 8) | (b / 16);
             }
-        }
-        for (int y = win.y0; y < win.y1; ++y) {
-            const std::size_t row = static_cast<std::size_t>(y) * ImageWidth;
-            std::copy(smoothed.begin() + row + win.x0, smoothed.begin() + row + win.x1, pixels.begin() + row + win.x0);
-        }
+        });
+        // Second pass: every row has read its neighbours' original pixels by now.
+        forItems(win.y0, win.y1, 32, [&](int rowBegin, int rowEnd) {
+            for (int y = rowBegin; y < rowEnd; ++y) {
+                const std::size_t row = static_cast<std::size_t>(y) * ImageWidth;
+                std::copy(smoothed.begin() + row + win.x0, smoothed.begin() + row + win.x1, pixels.begin() + row + win.x0);
+            }
+        });
     }
 
     // Bilinear scale from the raster size to the output size, in 8-bit fixed point.
@@ -803,21 +931,25 @@ struct Controller3D::Impl {
         // Two passes: each source row is widened once, then output rows blend two widened rows.
         widened.resize(static_cast<std::size_t>(OutputWidth) * ImageHeight);
         const int sy0 = rows[oy0].first, sy1 = std::min(ImageHeight - 1, rows[oy1 - 1].first + 1);
-        for (int y = sy0; y <= sy1; ++y) {
-            const Uint32* in = pixels.data() + static_cast<std::size_t>(y) * ImageWidth;
-            Uint32* out = widened.data() + static_cast<std::size_t>(y) * OutputWidth;
-            for (int x = ox0; x < ox1; ++x) {
-                const auto [sx, fx] = columns[x];
-                out[x] = lerp(in[sx], in[sx + 1], fx);
+        forItems(sy0, sy1 + 1, 8, [&](int rowBegin, int rowEnd) {
+            for (int y = rowBegin; y < rowEnd; ++y) {
+                const Uint32* in = pixels.data() + static_cast<std::size_t>(y) * ImageWidth;
+                Uint32* out = widened.data() + static_cast<std::size_t>(y) * OutputWidth;
+                for (int x = ox0; x < ox1; ++x) {
+                    const auto [sx, fx] = columns[x];
+                    out[x] = lerp(in[sx], in[sx + 1], fx);
+                }
             }
-        }
-        for (int y = oy0; y < oy1; ++y) {
-            const auto [sy, fy] = rows[y];
-            const Uint32* top = widened.data() + static_cast<std::size_t>(sy) * OutputWidth;
-            const Uint32* bottom = top + OutputWidth;
-            Uint32* out = scaled.data() + static_cast<std::size_t>(y) * OutputWidth;
-            for (int x = ox0; x < ox1; ++x) out[x] = lerp(top[x], bottom[x], fy);
-        }
+        });
+        forItems(oy0, oy1, 16, [&](int rowBegin, int rowEnd) {
+            for (int y = rowBegin; y < rowEnd; ++y) {
+                const auto [sy, fy] = rows[y];
+                const Uint32* top = widened.data() + static_cast<std::size_t>(sy) * OutputWidth;
+                const Uint32* bottom = top + OutputWidth;
+                Uint32* out = scaled.data() + static_cast<std::size_t>(y) * OutputWidth;
+                for (int x = ox0; x < ox1; ++x) out[x] = lerp(top[x], bottom[x], fy);
+            }
+        });
         return result;
     }
 
@@ -840,6 +972,13 @@ struct Controller3D::Impl {
         lightDirty = false;
         lastRenderedOrientation = orientation;
         hasLastInput = true;
+        const Uint64 tick = SDL_GetPerformanceFrequency();
+        Uint64 mark = SDL_GetPerformanceCounter();
+        auto lap = [&](double& total) {
+            const Uint64 nowTicks = SDL_GetPerformanceCounter();
+            total += static_cast<double>(nowTicks - mark) * 1000.0 / static_cast<double>(tick);
+            mark = nowTicks;
+        };
         const Uint32 clear = pack(format, background.r, background.g, background.b, background.a);
         // Everything outside last frame's area is still clear; only that area needs clearing.
         for (int y = drawn.y0; y < drawn.y1; ++y) {
@@ -871,11 +1010,16 @@ struct Controller3D::Impl {
         const Vec3 keyLight = normalized({-0.45f, 0.8f, 0.55f});
         const Vec3 fillLight = normalized({0.7f, 0.45f, -0.25f});
 
+        // Phase 1: transform, project and light every part (in parallel inside each part).
+        prepared.resize(meshes.size());
+        std::size_t used = 0;
         for (const auto& mesh : meshes) {
             if (!mesh.loaded) continue;
             const bool touch1 = mesh.name == "touch_point1.obj" && pad.fingers[0].active;
             const bool touch2 = mesh.name == "touch_point2.obj" && pad.fingers[1].active;
             if ((mesh.name == "touch_point1.obj" && !touch1) || (mesh.name == "touch_point2.obj" && !touch2)) continue;
+            Prepared& part = prepared[used++];
+            part.mesh = &mesh;
             const auto base = baseColor(mesh.name);
             const bool pressed = pad.connected && buttonPressed(pad, mesh.name);
             auto color = base;
@@ -883,20 +1027,23 @@ struct Controller3D::Impl {
                 for (auto& c : color) c = static_cast<Uint8>(std::min(255, c + 60));
             }
             const Finish finish = finishFor(mesh.name);
-            // Transform and project each vertex once, then rasterize the triangles.
             const PartPose pose = poseFor(mesh, pad);
-            world.resize(mesh.vertices.size());
-            projected.resize(mesh.vertices.size());
-            for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
-                const Vec3 p = transformed(pose, mesh.vertices[i], orientation);
-                const float z = dot(p, cameraDirection);
-                const float s = focal / std::max(0.5f, cameraDistance - z);
-                world[i] = p;
-                projected[i] = {ImageWidth * 0.5f - centerShiftX + p.x * s, ImageHeight * 0.5f - centerShift - dot(p, screenUp) * s, z};
-                minX = std::min(minX, projected[i].x);
-                maxX = std::max(maxX, projected[i].x);
-                minY = std::min(minY, projected[i].y);
-                maxY = std::max(maxY, projected[i].y);
+            part.world.resize(mesh.vertices.size());
+            part.projected.resize(mesh.vertices.size());
+            forItems(0, static_cast<int>(mesh.vertices.size()), 1024, [&](int begin, int end) {
+                for (int i = begin; i < end; ++i) {
+                    const Vec3 p = transformed(pose, mesh.vertices[i], orientation);
+                    const float z = dot(p, cameraDirection);
+                    const float s = focal / std::max(0.5f, cameraDistance - z);
+                    part.world[i] = p;
+                    part.projected[i] = {ImageWidth * 0.5f - centerShiftX + p.x * s, ImageHeight * 0.5f - centerShift - dot(p, screenUp) * s, z};
+                }
+            });
+            for (const ScreenPoint& point : part.projected) {
+                minX = std::min(minX, point.x);
+                maxX = std::max(maxX, point.x);
+                minY = std::min(minY, point.y);
+                maxY = std::max(maxY, point.y);
             }
             auto light = [&](Vec3 p, Vec3 modelNormal) {
                 Vec3 n = rotate(orientation, localRotation(pose, modelNormal));
@@ -917,36 +1064,51 @@ struct Controller3D::Impl {
                 return Light{diffuse, glow + 70.0f * rim, glow + 95.0f * rim, glow + 125.0f * rim, 0, 0};
             };
             const bool isBar = mesh.name == "extra.obj" || mesh.name == "extra_top.obj";
-            auto shade = [&](Vec3 p, Vec3 modelNormal) {
-                // The lightbar emits its own light instead of being lit by the scene.
-                if (isBar) return Shade{barLit ? bar.r * 1.0f : 18.0f, barLit ? bar.g * 1.0f : 20.0f, barLit ? bar.b * 1.0f : 26.0f};
-                const Light l = light(p, modelNormal);
-                return Shade{color[0] * l.diffuse + l.r, color[1] * l.diffuse + l.g, color[2] * l.diffuse + l.b};
-            };
-            if (mesh.texture >= 0 && textures[mesh.texture].ready()) {
-                const float emission[3] = {barLit ? bar.r * 1.0f : 18.0f, barLit ? bar.g * 1.0f : 20.0f,
-                                           barLit ? bar.b * 1.0f : 26.0f};
-                const float boost = pressed ? 26.0f : 0.0f;  // Pressing a button lights it up a little.
-                for (std::size_t t = 0; t < mesh.triangles.size(); ++t) {
-                    const auto& triangle = mesh.triangles[t];
-                    Light corner[3];
-                    for (int k = 0; k < 3; ++k) {
-                        corner[k] = light(world[triangle[k]], mesh.normals[t][k]);
-                        corner[k].u = mesh.uvs[t][k][0];
-                        corner[k].v = mesh.uvs[t][k][1];
-                    }
-                    drawTexturedTriangle(pixels, depth, projected[triangle[0]], projected[triangle[1]],
-                                         projected[triangle[2]], corner[0], corner[1], corner[2],
-                                         textures[mesh.texture], emission, boost);
+            const int triangles = static_cast<int>(mesh.triangles.size());
+            part.triangleRows.resize(mesh.triangles.size());
+            forItems(0, triangles, 1024, [&](int begin, int end) {
+                for (int t = begin; t < end; ++t) {
+                    const auto& tri = mesh.triangles[t];
+                    const float y0 = std::min({part.projected[tri[0]].y, part.projected[tri[1]].y, part.projected[tri[2]].y});
+                    const float y1 = std::max({part.projected[tri[0]].y, part.projected[tri[1]].y, part.projected[tri[2]].y});
+                    part.triangleRows[t] = {static_cast<int>(std::floor(y0)), static_cast<int>(std::ceil(y1))};
                 }
-                continue;
-            }
-            for (std::size_t t = 0; t < mesh.triangles.size(); ++t) {
-                const auto& triangle = mesh.triangles[t];
-                const auto& normals = mesh.normals[t];
-                drawTriangle(pixels, depth, projected[triangle[0]], projected[triangle[1]], projected[triangle[2]],
-                             shade(world[triangle[0]], normals[0]), shade(world[triangle[1]], normals[1]),
-                             shade(world[triangle[2]], normals[2]));
+            });
+            part.textured = mesh.texture >= 0 && textures[mesh.texture].ready();
+            part.texture = mesh.texture;
+            if (part.textured) {
+                part.emission[0] = barLit ? bar.r * 1.0f : 18.0f;
+                part.emission[1] = barLit ? bar.g * 1.0f : 20.0f;
+                part.emission[2] = barLit ? bar.b * 1.0f : 26.0f;
+                part.boost = pressed ? 26.0f : 0.0f;  // Pressing a button lights it up a little.
+                part.lights.resize(mesh.triangles.size());
+                forItems(0, triangles, 512, [&](int begin, int end) {
+                    for (int t = begin; t < end; ++t) {
+                        for (int k = 0; k < 3; ++k) {
+                            Light l = light(part.world[mesh.triangles[t][k]], mesh.normals[t][k]);
+                            l.u = mesh.uvs[t][k][0];
+                            l.v = mesh.uvs[t][k][1];
+                            part.lights[t][k] = l;
+                        }
+                    }
+                });
+            } else {
+                part.shades.resize(mesh.triangles.size());
+                forItems(0, triangles, 512, [&](int begin, int end) {
+                    for (int t = begin; t < end; ++t) {
+                        for (int k = 0; k < 3; ++k) {
+                            if (isBar) {
+                                // The lightbar emits its own light instead of being lit by the scene.
+                                part.shades[t][k] = Shade{barLit ? bar.r * 1.0f : 18.0f, barLit ? bar.g * 1.0f : 20.0f,
+                                                          barLit ? bar.b * 1.0f : 26.0f};
+                            } else {
+                                const Light l = light(part.world[mesh.triangles[t][k]], mesh.normals[t][k]);
+                                part.shades[t][k] = Shade{color[0] * l.diffuse + l.r, color[1] * l.diffuse + l.g,
+                                                          color[2] * l.diffuse + l.b};
+                            }
+                        }
+                    }
+                });
             }
         }
         Box now{};
@@ -955,14 +1117,50 @@ struct Controller3D::Impl {
                    std::min(ImageWidth, static_cast<int>(std::ceil(maxX)) + 4),
                    std::min(ImageHeight, static_cast<int>(std::ceil(maxY)) + 4)};
         }
+        lap(msPrepare);
+
+        // Phase 2: rasterize in horizontal bands, one task per band, so no two threads share a pixel.
+        if (!now.empty()) {
+            const int height = now.y1 - now.y0;
+            const int bands = std::max(1, std::min(height / 8, (pool.size() + 1) * 6));
+            pool.run(bands, [&](int band) {
+                const int rowMin = now.y0 + static_cast<int>(static_cast<long long>(height) * band / bands);
+                const int rowMax = now.y0 + static_cast<int>(static_cast<long long>(height) * (band + 1) / bands) - 1;
+                for (std::size_t i = 0; i < used; ++i) {
+                    const Prepared& part = prepared[i];
+                    const Mesh& mesh = *part.mesh;
+                    for (std::size_t t = 0; t < mesh.triangles.size(); ++t) {
+                        const auto& rowsOfTriangle = part.triangleRows[t];
+                        if (rowsOfTriangle[1] < rowMin || rowsOfTriangle[0] > rowMax) continue;  // Not in this band.
+                        const auto& triangle = mesh.triangles[t];
+                        if (part.textured) {
+                            const auto& l = part.lights[t];
+                            drawTexturedTriangle(pixels, depth, part.projected[triangle[0]], part.projected[triangle[1]],
+                                                 part.projected[triangle[2]], l[0], l[1], l[2], textures[part.texture],
+                                                 part.emission, part.boost, rowMin, rowMax);
+                        } else {
+                            const auto& c = part.shades[t];
+                            drawTriangle(pixels, depth, part.projected[triangle[0]], part.projected[triangle[1]],
+                                         part.projected[triangle[2]], c[0], c[1], c[2], rowMin, rowMax);
+                        }
+                    }
+                }
+            });
+        }
+        lap(msRaster);
         const Box window = unite(now, drawn);
         drawn = now;
         if (window.empty()) return true;
         smoothEdges(window);
+        lap(msSmooth);
         const SDL_Rect area = upscale(window);
+        lap(msScale);
         if (area.w <= 0 || area.h <= 0) return true;
         const Uint32* origin = scaled.data() + static_cast<std::size_t>(area.y) * OutputWidth + area.x;
-        return SDL_UpdateTexture(texture, &area, origin, OutputWidth * static_cast<int>(sizeof(Uint32))) == 0;
+        const bool uploaded = SDL_UpdateTexture(texture, &area, origin, OutputWidth * static_cast<int>(sizeof(Uint32))) == 0;
+        lap(msUpload);
+        ++renders;
+        return uploaded;
     }
 };
 
@@ -1036,8 +1234,18 @@ bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory, SDL_
     impl->depth.resize(static_cast<std::size_t>(ImageWidth) * ImageHeight);
     impl->smoothed.resize(static_cast<std::size_t>(ImageWidth) * ImageHeight);
     impl->ready = true;
-    ds4Log("3D controller loaded: %d meshes from %s", static_cast<int>(impl->meshes.size()), assetDirectory);
+    ds4Log("3D controller loaded: %d meshes from %s, %d render threads", static_cast<int>(impl->meshes.size()), assetDirectory,
+           impl->pool.size() + 1);
     return true;
+}
+
+void Controller3D::timingReport(char* buffer, std::size_t size) {
+    Impl& m = *impl;
+    const int n = std::max(1, m.renders);
+    std::snprintf(buffer, size, "%d renders, %d threads; per render: prepare %.1f raster %.1f smooth %.1f scale %.1f upload %.1f ms",
+                  m.renders, m.pool.size() + 1, m.msPrepare / n, m.msRaster / n, m.msSmooth / n, m.msScale / n, m.msUpload / n);
+    m.msPrepare = m.msRaster = m.msSmooth = m.msScale = m.msUpload = 0;
+    m.renders = 0;
 }
 
 void Controller3D::update(const PadState& pad) {

@@ -643,10 +643,20 @@ int run() {
                 if (s.connected && (actions & OutputTest)) {
                     outputHeld = (combos & OutputTest) != 0;
                     output.lightIndex = (output.lightIndex + 1) % static_cast<int>(LightColors.size());
+                    const Uint64 outputStart = SDL_GetPerformanceCounter();
                     output.led = pad.light(LightColors[output.lightIndex]);
+                    const Uint64 afterLight = SDL_GetPerformanceCounter();
                     if (output.led == Output::Accepted) model.setLight(LightColors[output.lightIndex]);
                     output.rumble = pad.rumble(now);
+                    const Uint64 afterRumble = SDL_GetPerformanceCounter();
                     output.speaker = pad.speaker();
+                    const Uint64 afterSpeaker = SDL_GetPerformanceCounter();
+                    {
+                        const double ms = 1000.0 / static_cast<double>(SDL_GetPerformanceFrequency());
+                        ds4Log("output test timing: lightbar %.1f ms, rumble %.1f ms, speaker %.1f ms",
+                               (afterLight - outputStart) * ms, (afterRumble - afterLight) * ms,
+                               (afterSpeaker - afterRumble) * ms);
+                    }
                     log.add(now, "Output", "lightbar+rumble+speaker", theme::Amber);
                     ds4Log("output test: color=%d light=%d rumble=%d speaker=%d", output.lightIndex, static_cast<int>(output.led),
                            static_cast<int>(output.rumble), static_cast<int>(output.speaker));
@@ -722,6 +732,9 @@ int run() {
                            frame, beatFrames * 1000.0 / (now - beatAt), beatUpdate / beatFrames, beatDraw / beatFrames,
                            beatPresent / beatFrames, beatWorst, TabLogNames[tab], s.connected ? "on" : "off", s.slot,
                            s.buttons, s.reportRate, beatSamples);
+                    char phases[200];
+                    model.timingReport(phases, sizeof phases);
+                    ds4Log("3D phases: %s", phases);
                     beatAt = now;
                     beatFrames = 0;
                     beatSamples = 0;
