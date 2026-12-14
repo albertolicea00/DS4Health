@@ -712,9 +712,6 @@ struct Controller3D::Impl {
     };
     std::vector<Prepared> prepared;
     WorkerPool pool{workerCount()};
-    // Time spent in each phase since the last timingReport, in milliseconds.
-    double msPrepare = 0, msRaster = 0, msSmooth = 0, msScale = 0, msUpload = 0;
-    int renders = 0;
     std::vector<Uint32> smoothed;
     Box drawn{0, 0, ImageWidth, ImageHeight};  // Area written last frame (everything, until the first).
     std::vector<Uint32> scaled;
@@ -975,13 +972,6 @@ struct Controller3D::Impl {
         lightDirty = false;
         lastRenderedOrientation = orientation;
         hasLastInput = true;
-        const Uint64 tick = SDL_GetPerformanceFrequency();
-        Uint64 mark = SDL_GetPerformanceCounter();
-        auto lap = [&](double& total) {
-            const Uint64 nowTicks = SDL_GetPerformanceCounter();
-            total += static_cast<double>(nowTicks - mark) * 1000.0 / static_cast<double>(tick);
-            mark = nowTicks;
-        };
         const Uint32 clear = pack(format, background.r, background.g, background.b, background.a);
         // Everything outside last frame's area is still clear; only that area needs clearing.
         for (int y = drawn.y0; y < drawn.y1; ++y) {
@@ -1120,7 +1110,6 @@ struct Controller3D::Impl {
                    std::min(ImageWidth, static_cast<int>(std::ceil(maxX)) + 4),
                    std::min(ImageHeight, static_cast<int>(std::ceil(maxY)) + 4)};
         }
-        lap(msPrepare);
 
         // Phase 2: rasterize in horizontal bands, one task per band, so no two threads share a pixel.
         if (!now.empty()) {
@@ -1150,20 +1139,14 @@ struct Controller3D::Impl {
                 }
             });
         }
-        lap(msRaster);
         const Box window = unite(now, drawn);
         drawn = now;
         if (window.empty()) return true;
         smoothEdges(window);
-        lap(msSmooth);
         const SDL_Rect area = upscale(window);
-        lap(msScale);
         if (area.w <= 0 || area.h <= 0) return true;
         const Uint32* origin = scaled.data() + static_cast<std::size_t>(area.y) * OutputWidth + area.x;
-        const bool uploaded = SDL_UpdateTexture(texture, &area, origin, OutputWidth * static_cast<int>(sizeof(Uint32))) == 0;
-        lap(msUpload);
-        ++renders;
-        return uploaded;
+        return SDL_UpdateTexture(texture, &area, origin, OutputWidth * static_cast<int>(sizeof(Uint32))) == 0;
     }
 };
 
@@ -1240,15 +1223,6 @@ bool Controller3D::load(SDL_Renderer* renderer, const char* assetDirectory, SDL_
     ds4Log("3D controller loaded: %d meshes from %s, %d render threads", static_cast<int>(impl->meshes.size()), assetDirectory,
            impl->pool.size() + 1);
     return true;
-}
-
-void Controller3D::timingReport(char* buffer, std::size_t size) {
-    Impl& m = *impl;
-    const int n = std::max(1, m.renders);
-    std::snprintf(buffer, size, "%d renders, %d threads; per render: prepare %.1f raster %.1f smooth %.1f scale %.1f upload %.1f ms",
-                  m.renders, m.pool.size() + 1, m.msPrepare / n, m.msRaster / n, m.msSmooth / n, m.msScale / n, m.msUpload / n);
-    m.msPrepare = m.msRaster = m.msSmooth = m.msScale = m.msUpload = 0;
-    m.renders = 0;
 }
 
 void Controller3D::update(const PadState& pad) {

@@ -30,8 +30,6 @@ public:
     // How much of each axis has been swept since the last recenter, 0 to 1 (15 degree steps:
     // pitch over -90..90, yaw and roll over the full turn).
     void coverage(float& pitch, float& yaw, float& roll) const;
-    // Writes the average time of each render phase since the last call (for the heartbeat log) and resets it.
-    void timingReport(char* buffer, std::size_t size);
     void draw(SDL_Renderer* renderer, const PadState& pad, int x, int y, int width, int height);
 
 private:
